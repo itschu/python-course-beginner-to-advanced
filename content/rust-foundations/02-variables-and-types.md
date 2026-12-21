@@ -59,7 +59,7 @@ fn main() {
     let odds = 2.5;           // f64: a 64-bit float (the default)
     let home_win = true;      // bool
     let result = 'H';         // char: one Unicode character, in single quotes
-    let team = "Arsenal";     // &str: a piece of text (lesson 6)
+    let team = "Arsenal";     // &str: a piece of text (see the Strings lesson)
 
     // You can always write the type explicitly:
     let attendance: u32 = 60_704;
@@ -91,7 +91,7 @@ Python has one `int` that grows as large as needed. Rust makes you choose a size
 | `i64` / `u64` | about ±9.2 × 10¹⁸ / 0 to 1.8 × 10¹⁹ | timestamps, big totals |
 | `usize` | depends on the machine (64-bit on your laptop) | indexes and lengths |
 
-`i` means signed (can be negative), `u` means unsigned. The number is the size in bits. In embedded systems (Phase 12) these choices really matter: a microcontroller has kilobytes of memory, and registers are exactly 8, 16 or 32 bits wide.
+`i` means signed (can be negative), `u` means unsigned. The number is the size in bits. In embedded systems (Phase 13) these choices really matter: a microcontroller has kilobytes of memory, and registers are exactly 8, 16 or 32 bits wide.
 
 ```rust
 fn main() {
@@ -169,7 +169,7 @@ fn main() {
 ```
 
 :::warning `as` can lose information
-`as` never fails: it truncates floats and chops off high bits. For conversions that might not fit, use `u8::try_from(x)`, which returns an error instead (lesson 10).
+`as` never fails: it truncates floats and chops off high bits. For conversions that might not fit, use `u8::try_from(x)`, which returns an error instead ([Error handling with Result](/learn/rust-foundations/error-handling)).
 :::
 
 ## Constants

@@ -97,7 +97,7 @@ plt.show()
 - On the left, too-small weights shrink the signal by a factor of about 15 per layer, and too-big ones double it per layer. He initialisation keeps it steady.
 - On the right, the sigmoid network's first layer gets gradients around ten million times smaller than its last layer, so the early layers barely learn. Sigmoid's slope is at most 0.25, and those small factors multiply. ReLU's slope is 1 wherever it's active, so gradients survive.
 
-That's why hidden layers use ReLU (or relatives such as GELU) with He initialisation. Very deep networks add **normalisation layers** and **residual connections** (lesson 8) to keep things stable.
+That's why hidden layers use ReLU (or relatives such as GELU) with He initialisation. Very deep networks add **normalisation layers** and **residual connections** ([Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks)) to keep things stable.
 
 ## Better optimisers: momentum and Adam
 

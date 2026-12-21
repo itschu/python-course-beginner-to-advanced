@@ -14,7 +14,7 @@ A buy-then-sell round trip pays:
 
 1. **The pool fee**, both ways: typically 0.25–1% of each trade, depending on the pool.
 2. **Network fees**, per transaction. On Solana the base fee is tiny, but during a busy launch you add a **priority fee** (and often a tip to block builders) to land in the next block. These are a fixed amount of SOL per transaction, whatever its size, and you pay them on failed transactions too.
-3. **Price impact**, from lesson 1, which grows with your size relative to the pool.
+3. **Price impact**, from [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade), which grows with your size relative to the pool.
 4. **Slippage**: the price moving between the moment you saw it and the moment your transaction executes. On a new token, other buyers can move the price several percent within a second.
 
 Fixed per-transaction costs hit small trades hardest. Here the pool takes 0.25% each way and each transaction costs 0.002 SOL in fees:
@@ -134,7 +134,7 @@ The victim loses exactly their slippage tolerance every time: the attacker takes
 Defences, in order of importance:
 
 - **Set the tightest slippage that still fills**, and compute it from the pool's recent volatility rather than using a fixed large number.
-- **Trade smaller than the pool can absorb.** Lesson 1's price-impact function tells you the size.
+- **Trade smaller than the pool can absorb.** The price-impact function in [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade) tells you the size.
 - **Send transactions privately** where you can. On Solana, some RPC providers and block-builder services offer submission routes that don't expose your transaction to the public before it lands. They reduce sandwich risk; they don't remove it.
 
 ## Practice

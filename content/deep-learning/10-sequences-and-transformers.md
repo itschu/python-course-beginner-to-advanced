@@ -46,7 +46,7 @@ plt.show()
 print("final hidden state:", states[-1].round(3))
 ```
 
-Training an RNN means backpropagating through every time step ("backpropagation through time"). Over long sequences the gradient passes through the same weights again and again, so it vanishes or explodes, the problem you saw in lesson 4, and plain RNNs struggle to remember anything for long.
+Training an RNN means backpropagating through every time step ("backpropagation through time"). Over long sequences the gradient passes through the same weights again and again, so it vanishes or explodes, the problem you saw in [Training deep networks well](/learn/deep-learning/training-deep-networks), and plain RNNs struggle to remember anything for long.
 
 **LSTMs** (long short-term memory networks) fix this with a separate **cell state** and **gates**: small sigmoid layers that decide what to forget, what to add and what to output at each step. The cell state can carry information across many steps with little change. In PyTorch it's one line: `nn.LSTM(input_size, hidden_size, batch_first=True)`.
 
@@ -140,14 +140,14 @@ A **transformer** layer combines:
 
 1. **Multi-head self-attention**: several attention operations in parallel, each with its own learned $W_q, W_k, W_v$, so different heads can track different relationships.
 2. A small **MLP** applied to each position separately.
-3. **Residual connections** and **layer normalisation** around both, so deep stacks train stably (lesson 8's ResNet idea).
+3. **Residual connections** and **layer normalisation** around both, so deep stacks train stably (the ResNet idea from [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks)).
 
 Attention by itself ignores order, so **positional encodings** are added to the token embeddings to tell the model where each token sits. Stack a few dozen of these layers, and you have the architecture behind:
 
 - **BERT**-style *encoders*: full attention, trained to fill in masked words. Good for understanding text: classification, search, extraction.
 - **GPT**-style *decoders*: causal attention, trained to predict the next token. Generate one token, append it, repeat. Scaled up enormously and fine-tuned to follow instructions, these become large language models such as Claude.
 
-Text is first split into **tokens** (words or word pieces) by a **tokenizer**, and each token id is looked up in an embedding table: the same `nn.Embedding` you'll use for teams in lesson 12.
+Text is first split into **tokens** (words or word pieces) by a **tokenizer**, and each token id is looked up in an embedding table: the same `nn.Embedding` you'll use for teams in [Deep learning or gradient boosting?](/learn/deep-learning/deep-learning-vs-boosting).
 
 ## Pretrained models with Hugging Face
 
@@ -182,7 +182,7 @@ trainer = Trainer(model=model, args=args, train_dataset=data["train"], eval_data
 trainer.train()
 ```
 
-Fine-tuning uses a small learning rate (here $2 \times 10^{-5}$) for the same reason as in lesson 8: you want to adjust the pretrained knowledge, not overwrite it. The course's synthetic reviews are easy (Phase 5's TF-IDF model already scored above 95%), so expect high accuracy from every approach. On real, messy text, fine-tuned transformers usually beat bag-of-words models clearly.
+Fine-tuning uses a small learning rate (here $2 \times 10^{-5}$) for the same reason as in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks): you want to adjust the pretrained knowledge, not overwrite it. The course's synthetic reviews are easy (Phase 5's TF-IDF model already scored above 95%), so expect high accuracy from every approach. On real, messy text, fine-tuned transformers usually beat bag-of-words models clearly.
 
 :::tip Fine-tune, prompt, or call an API?
 For many text tasks today, you can also *prompt* a large language model through an API (such as Anthropic's API for Claude) instead of training anything. Prompting is fastest to try; fine-tuning a small model is cheaper and faster per prediction once you have labelled data. A sensible path is to prototype with prompting, then fine-tune if volume or cost demands it.

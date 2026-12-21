@@ -125,7 +125,7 @@ You'll build a whole toolkit around this in the Phase 1 project.
 
 ## Your first function
 
-So far, every program has worked on one fixed set of values. A **function** packages a calculation so you can reuse it with any inputs. You'll study functions properly in lesson 6; for now, here's the recipe:
+So far, every program has worked on one fixed set of values. A **function** packages a calculation so you can reuse it with any inputs. You'll study them properly in [Functions](/learn/python-foundations/functions); for now, here's the recipe:
 
 ```python
 def implied_probability(odds):
@@ -188,7 +188,7 @@ Complete `profit(stake, odds, won)`:
 - if `won` is `True`, return the profit: `stake * odds - stake`
 - if `won` is `False`, return `-stake` (you lose your stake)
 
-The `if` part is already written for you, so just fill in the two calculations. (You'll learn `if` properly in lesson 5.)
+The `if` part is already written for you, so just fill in the two calculations. (You'll learn `if` properly in [Making decisions (if, elif, else)](/learn/python-foundations/conditionals).)
 
 @@starter
 def profit(stake, odds, won):

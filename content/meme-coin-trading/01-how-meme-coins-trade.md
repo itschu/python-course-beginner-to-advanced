@@ -6,9 +6,9 @@ kind: lesson
 language: rust
 ---
 
-This elective is about building a trading bot for meme coins, and about being honest with yourself while you do it. It's written entirely in Rust, and it builds on Phases 9–11: ownership, traits, iterators, error handling, and the logistic regression you wrote from scratch.
+This elective is about building a trading bot for meme coins, and about being honest with yourself while you do it. It's written entirely in Rust, and it builds on Phases 10–12: ownership, traits, iterators, error handling, and the logistic regression you wrote from scratch.
 
-Every runnable example uses **simulated** markets. That isn't a shortcut: a simulator where you know the truth is the only way to check that your bot and your backtester tell the truth. Lesson 8 shows how to connect the same code to a real chain.
+Every runnable example uses **simulated** markets. That isn't a shortcut: a simulator where you know the truth is the only way to check that your bot and your backtester tell the truth. [Going live safely](/electives/meme-coin-trading/going-live-safely) shows how to connect the same code to a real chain.
 
 :::warning Read this first
 Most meme coins lose almost all of their value, many through deliberate scams, and most people who trade them lose money. This elective teaches you how these markets work and how to test a strategy rigorously. It is not financial advice, and nothing in it is a promise of profit. Never trade with money you can't afford to lose completely.
@@ -126,7 +126,7 @@ The pool formula is fair, and that's exactly the problem: it will happily sell y
 - **Insider supply.** The creator and friends buy first, often from many wallets, and sell into the buyers who arrive later.
 - **Dangerous permissions.** A token whose *mint authority* hasn't been revoked can be inflated at will; a *freeze authority* can stop your wallet from selling.
 - **Fading attention.** Even without a scam, most tokens simply stop getting new buyers. With no new money, the only direction is down.
-- **Bots, everywhere.** Snipers buy in the same block as the launch, and sandwich bots trade around your orders (lesson 3). Your competition is software.
+- **Bots, everywhere.** Snipers buy in the same block as the launch, and sandwich bots trade around your orders ([Fees, slippage and sandwich attacks](/electives/meme-coin-trading/fees-slippage-and-sandwiches)). Your competition is software.
 
 You'll quantify each of these in the next lessons, starting with a simulator.
 

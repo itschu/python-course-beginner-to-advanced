@@ -88,7 +88,7 @@ for C in [0.01, 0.1, 1, 100]:
     print(f"C={C:>6}: test accuracy {model.score(X_test, y_test):.3f}, features used {np.sum(weights != 0):>2} of 30")
 ```
 
-You'll see in lesson 5 how to choose `C` properly with cross-validation.
+You'll see how to choose `C` properly, with cross-validation, in [Overfitting, cross-validation and regularisation](/learn/machine-learning/overfitting-and-cross-validation).
 
 ## Thresholds
 

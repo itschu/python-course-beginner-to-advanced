@@ -59,17 +59,17 @@ The gesture model you'll build in this phase is the first one: 84 parameters and
 
 ## The pipeline
 
-This phase follows the standard TinyML workflow, and each step is a lesson:
+This phase follows the standard TinyML workflow, and each step has its own lesson:
 
 ```text
- 1. collect sensor data        accelerometer windows, labelled by gesture          (lesson 2)
- 2. design features            cheap to compute on the chip, integers only         (lesson 2)
- 3. train a small model        in Python, with scikit-learn                        (lesson 3)
- 4. quantize                   float32 → int8 weights and activations               (lesson 4)
- 5. export                     generate Rust source code with the model's numbers   (lesson 5)
- 6. integer inference in Rust  bit-exact with the Python reference                  (lesson 6)
- 7. deploy and measure         Embassy firmware: latency, memory, power             (lesson 7)
- 8. project                    an end-to-end gesture recogniser                     (lesson 8)
+ 1. collect sensor data        accelerometer windows, labelled by gesture          (Sensor data, windows and features)
+ 2. design features            cheap to compute on the chip, integers only         (Sensor data, windows and features)
+ 3. train a small model        in Python, with scikit-learn                        (Training a tiny model)
+ 4. quantize                   float32 → int8 weights and activations              (Quantization)
+ 5. export                     generate Rust source code with the model's numbers  (Exporting a model to firmware)
+ 6. integer inference in Rust  bit-exact with the Python reference                 (Integer-only inference in Rust)
+ 7. deploy and measure         Embassy firmware: latency, memory, power            (Deploying on a microcontroller)
+ 8. project                    an end-to-end gesture recogniser                    (the project)
 ```
 
 The dataset is `data/gestures.csv`: 240 windows of wrist accelerometer data, each 1.6 seconds long at 25 samples per second, labelled **idle**, **wave**, **shake** or **circle**. It's synthetic, generated with realistic variation between "people" (wrist angle, speed, size of the movement, sensor noise), so the techniques transfer directly to data you record yourself.

@@ -84,7 +84,7 @@ fn main() {
 
 How can generic code be as fast as hand-written code? When you call `largest` with `i32` and with `f64`, the compiler generates two separate functions, `largest_i32` and `largest_f64`, each optimised for its type. This is called **monomorphization**. There's no type checking at run time, unlike Python, where every `>` asks "what type is this?".
 
-The trade-off: more generated code means slightly longer compile times and bigger binaries. On a microcontroller with 2 MB of flash, that occasionally matters; lesson 6 shows the alternative.
+The trade-off: more generated code means slightly longer compile times and bigger binaries. On a microcontroller with 2 MB of flash, that occasionally matters; [Smart pointers and trait objects](/learn/professional-rust/smart-pointers-and-trait-objects) shows the alternative.
 
 ## Generic over traits you define
 

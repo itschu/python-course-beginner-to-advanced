@@ -145,16 +145,16 @@ impl<B: Backend> Mlp<B> {
 }
 ```
 
-Notice the generic `B: Backend`: one model definition, compiled for whichever hardware you choose. That's the generics lesson from Phase 10 at work.
+Notice the generic `B: Backend`: one model definition, compiled for whichever hardware you choose. That's the generics lesson from Phase 11 at work.
 
 ## Which should you use?
 
 - **Exploring data or training a model:** stay in Python (pandas or Polars, scikit-learn, PyTorch).
 - **A fast data pipeline:** Polars, from Python or Rust.
-- **Serving a model you trained in PyTorch or scikit-learn:** export to ONNX, run it with `ort` or `tract` (lesson 8).
+- **Serving a model you trained in PyTorch or scikit-learn:** export to ONNX, run it with `ort` or `tract` ([Deploying models in Rust](/learn/rust-for-ml/deploying-models-in-rust)).
 - **Running a Hugging Face model without Python:** Candle.
 - **Training and deploying in Rust, including to a GPU in a browser or a microcontroller:** Burn.
-- **A model on a tiny microcontroller:** hand-written or generated integer code, microflow, or TFLite Micro (Phase 13).
+- **A model on a tiny microcontroller:** hand-written or generated integer code, microflow, or TFLite Micro (Phase 14).
 
 ## Practice
 

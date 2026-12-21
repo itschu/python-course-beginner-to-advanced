@@ -24,7 +24,7 @@ Most trading bots that lose money in surprising ways do it through **plumbing**,
 
 ## A complete paper-trading loop
 
-This one runs on five scripted tokens. A separate thread plays the market feed and sends events through a **channel** (`std::sync::mpsc`), the same pattern you used in Phase 10. In a live bot, that thread would be reading from a WebSocket.
+This one runs on five scripted tokens. A separate thread plays the market feed and sends events through a **channel** (`std::sync::mpsc`), the same pattern you used in Phase 11. In a live bot, that thread would be reading from a WebSocket.
 
 ```rust
 use std::collections::HashMap;
@@ -204,7 +204,7 @@ Notice what the types do. `Order` is an enum, so the executor's `match` must han
 
 A risk manager is only useful if nothing can get around it. The essentials:
 
-- **Maximum stake per trade**, sized from the pool (lesson 1's price impact) and from your total budget. Many traders risk no more than 1–2% of their trading money per position.
+- **Maximum stake per trade**, sized from the pool (the price impact from [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade)) and from your total budget. Many traders risk no more than 1–2% of their trading money per position.
 - **Maximum open positions**, so one bad hour can't use everything.
 - **A loss limit** that stops all new buying once losses for the day (or in total) reach a set amount. Selling stays allowed: it only ever reduces risk.
 - **A kill switch**: one flag, checked first, that halts all buying immediately. Set it from the loss limit, from an error the bot doesn't understand, or by hand.

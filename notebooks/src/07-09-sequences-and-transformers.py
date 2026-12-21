@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Sequences, attention and transformers
 #
-# Companion notebook for **Phase 7, lesson 9** of the PyPath course.
+# Companion notebook for the **Sequences, attention and transformers** lesson in Phase 7 of the PyPath course.
 #
 # 1. An LSTM that forecasts currency volatility, compared honestly with simple baselines.
 # 2. Attention, written from scratch and checked against PyTorch.
@@ -36,7 +36,7 @@ def check(name, condition):
 # %% [markdown]
 # ## Part 1: an LSTM for volatility
 #
-# Lesson 7 of Phase 6 showed that the course's EUR/USD series is a random walk, so direction is
+# The forex and trading lesson in Phase 6 showed that the course's EUR/USD series is a random walk, so direction is
 # unpredictable, but volatility clusters. The task: from the last 60 days of absolute returns,
 # forecast the (annualised) volatility of the **next 20 days**.
 #

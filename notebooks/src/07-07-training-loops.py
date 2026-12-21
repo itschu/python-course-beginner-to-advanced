@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Training loops, validation and early stopping
 #
-# Companion notebook for **Phase 7, lesson 7** of the PyPath course.
+# Companion notebook for the **Training loops, validation and early stopping** lesson in Phase 7 of the PyPath course.
 #
 # Choose *Runtime → Change runtime type → T4 GPU* first. On a CPU, training takes a few minutes.
 

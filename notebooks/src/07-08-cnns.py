@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Convolutional neural networks and transfer learning
 #
-# Companion notebook for **Phase 7, lesson 8** of the PyPath course.
+# Companion notebook for the **Convolutional networks and transfer learning** lesson in Phase 7 of the PyPath course.
 #
 # Choose *Runtime → Change runtime type → T4 GPU* first. Part 1 trains in a few minutes on a GPU;
 # part 2 (transfer learning) really needs one.
@@ -87,7 +87,7 @@ print("parameters:", sum(p.numel() for p in model.parameters()))
 print("output for a batch of 2:", tuple(model(torch.zeros(2, 1, 28, 28, device=device)).shape))
 
 # %% [markdown]
-# ### Training (same loop as lesson 7)
+# ### Training (same loop as the training loops lesson)
 
 # %%
 def run_epoch(model, loader, loss_fn, optimizer=None):

@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Deep learning on tabular data: team embeddings
 #
-# Companion notebook for **Phase 7, lesson 10** of the PyPath course. Runs fine on a CPU.
+# Companion notebook for the **Deep learning or gradient boosting?** lesson in Phase 7 of the PyPath course. Runs fine on a CPU.
 #
 # Neural networks can learn an **embedding** (a small vector of numbers) for each value of a
 # categorical feature, such as a team. This notebook shows that the Poisson goal model from Phase 6

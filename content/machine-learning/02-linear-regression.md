@@ -148,7 +148,7 @@ for name, pred in [("plain target", plain), ("log target", logged)]:
     print(f"{name}: MAE £{mae:,.0f}, mean percentage error {pct:.1%}")
 ```
 
-On this data the two are close: the log model tends to do a little better on percentage error and a little worse in pounds, and which wins changes with the random split. There's no free lunch. Choose the transformation by the metric that matters for your decision, and compare options with cross-validation (lesson 5) rather than a single split.
+On this data the two are close: the log model tends to do a little better on percentage error and a little worse in pounds, and which wins changes with the random split. There's no free lunch. Choose the transformation by the metric that matters for your decision, and compare options with cross-validation ([Overfitting, cross-validation and regularisation](/learn/machine-learning/overfitting-and-cross-validation)) rather than a single split.
 
 ## Non-linear relationships
 
@@ -177,7 +177,7 @@ fig.tight_layout()
 plt.show()
 ```
 
-More flexibility isn't free: with too many features, the model starts fitting noise. That's overfitting, the subject of lesson 5.
+More flexibility isn't free: with too many features, the model starts fitting noise. That's overfitting, the subject of [Overfitting, cross-validation and regularisation](/learn/machine-learning/overfitting-and-cross-validation).
 
 ## Practice
 

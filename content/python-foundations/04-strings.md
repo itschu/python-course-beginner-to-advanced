@@ -93,7 +93,7 @@ print(review.endswith("again"))
 
 ## Splitting and joining
 
-`split` breaks a string into a **list** of parts; `join` does the reverse. You'll meet lists properly in lesson 7, but they're easy to use already:
+`split` breaks a string into a **list** of parts; `join` does the reverse. You'll meet lists properly in [Lists and tuples](/learn/python-foundations/lists-and-tuples), but they're easy to use already:
 
 ```python
 line = "Ashford City,2,1,Bramley Rovers"
@@ -113,7 +113,7 @@ print("-".join(words))
 print("  too    many   spaces ".split())
 ```
 
-This is exactly how CSV files (comma-separated values) are read, one line at a time. Python's `csv` module handles the tricky cases for you, and you'll use it in lesson 12.
+This is exactly how CSV files (comma-separated values) are read, one line at a time. Python's `csv` module handles the tricky cases for you, and you'll use it in [Files, CSV, JSON and modules](/learn/python-foundations/files-and-modules).
 
 ## Special characters
 

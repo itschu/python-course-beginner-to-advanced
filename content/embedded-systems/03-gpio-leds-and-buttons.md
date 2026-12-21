@@ -28,7 +28,7 @@ print(pico_sim.waveform(25, step_ms=100))
 print(pico_sim.waveform(15, step_ms=100))
 ```
 
-On a real board, wire an LED and a 330 Ω resistor from GP15 to ground (lesson 2).
+On a real board, wire an LED and a 330 Ω resistor from GP15 to ground ([Electronics essentials](/learn/embedded-systems/electronics-essentials)).
 
 ## Inputs
 

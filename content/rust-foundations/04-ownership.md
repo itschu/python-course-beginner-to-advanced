@@ -138,7 +138,7 @@ Simple values that live entirely on the stack, such as integers, floats, bools, 
 
 - **Speed without a garbage collector**: no pauses, which matters for a trading system or for an ML model answering in under a millisecond.
 - **Embedded systems**: a microcontroller can't afford a garbage collector. Ownership gives you automatic, predictable memory management in a few kilobytes.
-- **Concurrency**: in Phase 10 you'll see that ownership is also what stops two threads from modifying the same data at once.
+- **Concurrency**: in Phase 11 you'll see that ownership is also what stops two threads from modifying the same data at once.
 
 ## Practice
 

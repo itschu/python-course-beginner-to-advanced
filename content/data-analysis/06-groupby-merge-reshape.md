@@ -61,7 +61,7 @@ print(df[["HomeTeam", "FTHG", "TeamAvgHomeGoals", "AboveTeamAvg"]].head())
 ```
 
 :::warning Leakage alert
-`TeamAvgHomeGoals` above uses *every* match, including future ones. Fine for describing a season, but as a feature for predicting a match it **leaks the future**: the model would know results it couldn't have known before kickoff. The next lesson shows how to build features that only use the past.
+`TeamAvgHomeGoals` above uses *every* match, including future ones. Fine for describing a season, but as a feature for predicting a match it **leaks the future**: the model would know results it couldn't have known before kickoff. [Time series with pandas](/learn/data-analysis/time-series) shows how to build features that only use the past.
 :::
 
 ## concat: stacking tables

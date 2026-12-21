@@ -195,7 +195,7 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="h
     print(r.status_code, [e["loc"][-1] for e in r.json()["detail"]])
 ```
 
-The stored record has a password hash and an admin flag, but the response contains only `id` and `email`. (Lesson 6 covers hashing passwords properly. For real email validation, Pydantic's `EmailStr` needs the extra `email-validator` package.)
+The stored record has a password hash and an admin flag, but the response contains only `id` and `email`. ([Authentication and security](/learn/backend/authentication-and-security) covers hashing passwords properly. For real email validation, Pydantic's `EmailStr` needs the extra `email-validator` package.)
 
 ## Practice
 

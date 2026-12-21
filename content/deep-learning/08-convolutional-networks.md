@@ -131,7 +131,7 @@ train_tf = transforms.Compose([
 ])
 ```
 
-When we ran the notebook, the CNN reached **91.5% test accuracy** after 15 epochs (the maximum allowed; it was still improving slowly), against 89.4% for lesson 7's MLP. It has about 422,000 parameters, but most of them are in the final dense layer: the two convolutional layers have just 18,816 between them. Notice that training accuracy (about 91%) ends up *below* validation accuracy. That's not a bug: augmentation and dropout make the training task harder, and both are switched off for validation.
+When we ran the notebook, the CNN reached **91.5% test accuracy** after 15 epochs (the maximum allowed; it was still improving slowly), against 89.4% for the MLP from [Training loops, validation and early stopping](/learn/deep-learning/training-loops). It has about 422,000 parameters, but most of them are in the final dense layer: the two convolutional layers have just 18,816 between them. Notice that training accuracy (about 91%) ends up *below* validation accuracy. That's not a bug: augmentation and dropout make the training task harder, and both are switched off for validation.
 
 ## Transfer learning
 

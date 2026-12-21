@@ -69,7 +69,7 @@ This matters whenever the work doesn't fit neatly into big array operations: tok
 | Model inference | **Candle**, **Burn**, **ort**, **tract** | Small binaries, no Python, predictable latency |
 | Vector databases | **Qdrant**, LanceDB | Fast similarity search for retrieval (RAG) |
 | LLM serving | Hugging Face **text-embeddings-inference**, routers in TGI | Throughput and safety in long-running servers |
-| Edge and embedded ML | **Burn** (no_std), **microflow** | Runs on microcontrollers with no OS (Phase 13) |
+| Edge and embedded ML | **Burn** (no_std), **microflow** | Runs on microcontrollers with no OS (Phase 14) |
 
 Notice the pattern: **train in Python, run in Rust**. Research, exploration and training stay in Python with PyTorch or scikit-learn. Rust takes over for data processing at scale, Python extensions, inference services, and devices where Python can't go.
 
@@ -78,7 +78,7 @@ Notice the pattern: **train in Python, run in Rust**. Research, exploration and 
 1. Build the maths yourself: vectors, matrices, linear and logistic regression, and a small neural network trained with backpropagation, all in plain Rust. You built these in Python in Phases 4 and 7, so you can focus on the Rust.
 2. Tour the real libraries: ndarray, Polars, linfa, Candle and Burn.
 3. Call Rust from Python with PyO3, the way Polars and pydantic-core do.
-4. Move a trained model from Python to Rust and prove both give the same predictions. That's exactly the skill you'll need to put a model on a microcontroller in Phase 13.
+4. Move a trained model from Python to Rust and prove both give the same predictions. That's exactly the skill you'll need to put a model on a microcontroller in Phase 14.
 
 :::note Why build things you could import?
 In real work, you'll use a library. But writing a matrix multiply and a backward pass once, in a language that makes every allocation and type visible, teaches you what those libraries do and what they cost. It's also the only way on a microcontroller, where most libraries can't run.

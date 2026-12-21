@@ -117,7 +117,7 @@ fn main() {
 }
 ```
 
-(`&'static str` is the type of a string literal that lives for the whole program. The `'static` part is a **lifetime**, covered in Phase 10.)
+(`&'static str` is the type of a string literal that lives for the whole program. The `'static` part is a **lifetime**, covered in Phase 11.)
 
 ## Option: Rust has no None
 

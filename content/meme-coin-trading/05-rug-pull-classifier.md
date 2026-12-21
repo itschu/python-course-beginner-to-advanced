@@ -6,7 +6,7 @@ kind: lesson
 language: rust
 ---
 
-Lesson 4's checklist used thresholds someone made up. A model can learn the weights from data instead, and, more importantly, an honest evaluation tells you how good *any* filter is, hand-written or learned. This lesson puts together three things from earlier phases: logistic regression from scratch (Phase 11), walk-forward validation and leakage (Phase 6), and precision and recall (Phase 5).
+The checklist in [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) used thresholds someone made up. A model can learn the weights from data instead, and, more importantly, an honest evaluation tells you how good *any* filter is, hand-written or learned. This lesson puts together three things from earlier phases: logistic regression from scratch (Phase 12), walk-forward validation and leakage (Phase 6), and precision and recall (Phase 5).
 
 ## A labelled dataset
 
@@ -352,7 +352,7 @@ fn main() {
         let (p, r) = precision_recall(&ys[range.clone()], &ps, 0.5);
         println!("{label:>5}: precision {:.2}, recall {:.2}", p, r);
     }
-    // The checklist from lesson 4: unlocked liquidity or an unrevoked mint is a dealbreaker.
+    // The checklist from the on-chain risk signals lesson: unlocked liquidity or an unrevoked mint is a dealbreaker.
     let rule: Vec<f64> = xs[split..].iter().map(|x| if x[0] == 1.0 || x[1] == 1.0 { 1.0 } else { 0.0 }).collect();
     let (p, r) = precision_recall(&ys[split..], &rule, 0.5);
     println!(" rule: precision {:.2}, recall {:.2}", p, r);
@@ -372,7 +372,7 @@ Read the results carefully:
 - **The model beats the checklist on precision by a wide margin.** The checklist flags every token with unlocked liquidity, which includes lots of honest ones.
 - **The last line is the important one.** Filtering out the model's flagged tokens improves the average result a little. Filtering out *every* rug, perfectly, still leaves an average loss of about 70%. Most tokens that aren't scams still fade to nothing.
 
-A scam filter is necessary but nowhere near sufficient. It removes the worst losers, and a strategy still has to find the rare winners among what's left. Lesson 7 tests whether a simple one can.
+A scam filter is necessary but nowhere near sufficient. It removes the worst losers, and a strategy still has to find the rare winners among what's left. [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) tests whether a simple one can.
 
 ## A leaky feature
 

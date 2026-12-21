@@ -26,7 +26,7 @@ Most of the value in industry comes from supervised learning, and that's most of
 4. **Build a baseline**: the simplest sensible prediction.
 5. **Engineer features** and **train models**.
 6. **Evaluate** with the right metric, on data the model never saw.
-7. **Iterate**, then **deploy** and **monitor** (Phases 8 and 9).
+7. **Iterate**, then **deploy** and **monitor** (Phases 6, 8 and 15).
 
 Steps 1, 3, 4 and 6 are where most real projects go wrong, so we'll keep coming back to them.
 

@@ -83,7 +83,7 @@ List what can go wrong, how you'd notice, and what happens then:
 
 | Failure | How you'd notice | Response |
 | --- | --- | --- |
-| Data feed late or broken | Pipeline data-quality checks (lesson 2) | Don't publish predictions; alert |
+| Data feed late or broken | Pipeline data-quality checks ([Data pipelines and data quality](/learn/capstone/data-pipelines)) | Don't publish predictions; alert |
 | Team renamed or promoted | Unknown-team errors, missing features | Mapping table; cold-start rating for new teams |
 | Model quietly worse | Rolling log loss vs the market (Phase 6) | Roll back to the previous model version |
 | A bug in a new release | Tests and a shadow run against the old version | Deploy only when both agree |

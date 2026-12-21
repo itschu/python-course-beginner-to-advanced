@@ -142,7 +142,7 @@ Inside a PyO3 function you can release Python's GIL while Rust works, then use t
 - **Yes**: a hot loop with sequential dependencies, custom parsing, simulations (Monte Carlo seasons, backtests), string processing, tree or graph algorithms, anything you'd otherwise write in Cython or C.
 - **No**: code that's already one NumPy/pandas/PyTorch call; I/O-bound code waiting on a network or database; code that runs once.
 
-Profile first (Phase 2's `cProfile`), then move the hot spot, and keep a Python reference implementation to test the Rust one against.
+Profile first (with `cProfile`, from [Profiling and performance](/learn/professional-python/profiling-and-performance) in Phase 2), then move the hot spot, and keep a Python reference implementation to test the Rust one against.
 
 ## Practice
 

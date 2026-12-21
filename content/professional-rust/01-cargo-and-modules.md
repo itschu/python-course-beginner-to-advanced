@@ -181,8 +181,8 @@ Some crates you'll meet in the rest of the course:
 | `rayon` | Easy parallel iterators |
 | `tokio`, `axum` | Async runtime and web framework |
 | `ndarray`, `polars` | Arrays and DataFrames |
-| `embedded-hal`, `embassy-*` | Microcontrollers (Phase 12) |
-| `pyo3` | Python extensions in Rust (Phase 11) |
+| `embedded-hal`, `embassy-*` | Microcontrollers (Phase 13) |
+| `pyo3` | Python extensions in Rust (Phase 12) |
 
 Crates on the Playground: the Playground includes the 100 most downloaded crates, so you can try `rand` or `serde` there too. Exercises on this site stick to the standard library.
 

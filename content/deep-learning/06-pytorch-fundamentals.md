@@ -59,7 +59,7 @@ A model and its data must be on the same device. Most PyTorch errors in the firs
 
 ## Autograd: backpropagation for free
 
-Create a tensor with `requires_grad=True` and PyTorch records every operation applied to it. Calling `.backward()` on the result runs backpropagation and fills in `.grad`. Here's the single neuron from lesson 3, whose gradients you calculated by hand:
+Create a tensor with `requires_grad=True` and PyTorch records every operation applied to it. Calling `.backward()` on the result runs backpropagation and fills in `.grad`. Here's the single neuron from [Backpropagation from scratch](/learn/deep-learning/backpropagation), whose gradients you calculated by hand:
 
 ```python static
 x, y = torch.tensor(2.0), torch.tensor(1.0)
@@ -79,7 +79,7 @@ Two things to know:
 
 ## Models: `nn.Module`
 
-A model is a class. Create the layers in `__init__`, and describe how data flows through them in `forward`. Here's lesson 3's two-moons network:
+A model is a class. Create the layers in `__init__`, and describe how data flows through them in `forward`. Here's the two-moons network from [Backpropagation from scratch](/learn/deep-learning/backpropagation):
 
 ```python static
 from torch import nn

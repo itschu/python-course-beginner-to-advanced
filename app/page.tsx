@@ -26,7 +26,7 @@ const STEPS = [
   {
     icon: Cpu,
     title: "Ship it",
-    text: "Serve models from a FastAPI backend, speed them up with Rust, and deploy them as int8 firmware on a microcontroller.",
+    text: "Serve models and LLM applications from a FastAPI backend, speed them up with Rust, and deploy them as int8 firmware on a microcontroller.",
   },
 ];
 
@@ -70,7 +70,7 @@ export default function HomePage() {
           <div className="mt-8 flex flex-wrap justify-center gap-3">
             {firstLesson && (
               <Link href={`/learn/${firstLesson.phaseSlug}/${firstLesson.slug}`} className="btn btn-primary px-5 py-2.5 text-base">
-                Start lesson 1 <ArrowRight className="size-4" aria-hidden />
+                Start the first lesson <ArrowRight className="size-4" aria-hidden />
               </Link>
             )}
             <Link href="/learn" className="btn btn-outline px-5 py-2.5 text-base">
@@ -137,7 +137,7 @@ export default function HomePage() {
         <div className="mx-auto max-w-5xl px-4">
           <h2 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">The roadmap</h2>
           <p className="mt-2 text-zinc-600 dark:text-zinc-400">
-            About an hour a day for fourteen to sixteen months. Go faster or slower: your progress is saved.
+            About an hour a day for around two years. Go faster or slower: your progress is saved.
           </p>
           <ol className="mt-8 space-y-3">
             {phases.map((phase) => {

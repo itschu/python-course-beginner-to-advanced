@@ -14,7 +14,7 @@ export const courses: CourseMeta[] = [
     shortTitle: "Python & Rust",
     tagline: "From your first line of Python to models running on microcontrollers.",
     description:
-      "Python from zero, data analysis, maths for ML, machine learning and deep learning, a FastAPI backend, then Rust, embedded systems and TinyML. Python and a simulated microcontroller run in your browser; Rust runs on the Rust Playground.",
+      "Python from zero, data analysis, maths for ML, machine learning and deep learning, a FastAPI backend and LLM engineering, then Rust, embedded systems and TinyML. Python and a simulated microcontroller run in your browser; Rust runs on the Rust Playground.",
     href: "/learn",
     contentDir: "",
     prerequisites: "None. Start from zero.",
@@ -33,7 +33,7 @@ export const courses: CourseMeta[] = [
     href: "/mobile",
     contentDir: "mobile",
     prerequisites:
-      "Some programming in any language: variables, if, loops and functions. Phase 1 of the Python course is plenty. Lesson 2 teaches the TypeScript you need.",
+      "Some programming in any language: variables, if, loops and functions. Phase 1 of the Python course is plenty. The second lesson teaches the TypeScript you need.",
     languages: ["tsx"],
     phases: mobilePhases,
     electives: [],

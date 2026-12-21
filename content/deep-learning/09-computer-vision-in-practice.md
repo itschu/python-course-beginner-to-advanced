@@ -5,7 +5,7 @@ minutes: 60
 kind: lesson
 ---
 
-Lesson 8 trained a CNN and fine-tuned a pretrained ResNet. This lesson is about the problems that appear after that: images in the real world aren't centred, lit and cropped like your training set; models find shortcuts you didn't intend; and many tasks need more than a single label per image.
+[Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks) trained a CNN and fine-tuned a pretrained ResNet. This lesson is about the problems that appear after that: images in the real world aren't centred, lit and cropped like your training set; models find shortcuts you didn't intend; and many tasks need more than a single label per image.
 
 The runnable examples use scikit-learn's built-in handwritten digits (8×8 pixel images), so they run in your browser in a second. The ideas are exactly the same at 224×224 with a CNN; the PyTorch code for that is shown alongside.
 
@@ -163,7 +163,7 @@ Classification answers "what's in this image?". Many applications need "where?":
 
 Detection models are judged with **intersection over union (IoU)**: the area where the predicted box and the true box overlap, divided by the area they cover together. IoU is 1 for a perfect box and 0 for no overlap; a prediction usually counts as correct when its IoU with a true box is at least 0.5. Segmentation uses the same idea per pixel. You'll implement IoU in the exercises.
 
-Pretrained detectors are as easy to use as the pretrained classifiers in lesson 8:
+Pretrained detectors are as easy to use as the pretrained classifiers in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks):
 
 ```python static
 import torch
@@ -184,7 +184,7 @@ for box, label, score in zip(result["boxes"], result["labels"], result["scores"]
 
 The layer before a pretrained network's output is an **embedding**: a vector that summarises the image. Images that look alike get nearby vectors, which makes embeddings useful for search ("find photos like this one"), clustering, deduplication, and as features for a small model trained on your own labels. This is transfer learning without any fine-tuning.
 
-Transfer works when the pretraining data was large and varied (millions of photos), so its features are general. When the source task is narrow, its features can be worse than starting from raw pixels; that's why you start from a model trained on a broad dataset, as in lesson 8.
+Transfer works when the pretraining data was large and varied (millions of photos), so its features are general. When the source task is narrow, its features can be worse than starting from raw pixels; that's why you start from a model trained on a broad dataset, as in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks).
 
 Models such as **CLIP** are trained on hundreds of millions of images paired with captions, so images and text share one embedding space. That allows **zero-shot classification**: describe the classes in words, and pick the description whose embedding is closest to the image's. No training at all:
 

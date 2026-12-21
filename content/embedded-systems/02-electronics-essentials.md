@@ -120,7 +120,7 @@ Every chip and sensor has a datasheet. They're long, but you only need a few thi
 2. **Operating conditions**: supply voltage, logic levels, current draw.
 3. **Pinout**: which pin does what.
 4. **Interface**: the protocol (I2C, SPI, UART), its address and speed.
-5. **Register map**: what each register does, and how to convert raw readings into units (lesson 6).
+5. **Register map**: what each register does, and how to convert raw readings into units ([Talking to chips: I2C, SPI and UART](/learn/embedded-systems/i2c-spi-and-uart)).
 
 ## Practice
 

@@ -103,7 +103,7 @@ has no threads, which is why the lessons write `async def` everywhere.
 ## Ideas to extend it
 
 1. Add `POST /results` to record final scores, and `GET /metrics` that computes the log loss of
-   logged predictions against results (Phase 6, lesson 8).
+   logged predictions against results (the "Experiment tracking, saving models and monitoring" lesson in Phase 6).
 2. Add a value-bet endpoint that takes bookmaker odds and returns bets with positive expected value.
 3. Move to PostgreSQL with Docker Compose, and manage the schema with Alembic migrations.
 4. Retrain on a schedule and serve the new version alongside the old one, comparing them on live data.

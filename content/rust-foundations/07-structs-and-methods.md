@@ -159,7 +159,7 @@ fn main() {
 | `PartialEq` | `==` and `!=` | `__eq__` |
 | `Default` | `Type::default()` with zeros and empty strings | default field values |
 
-These names (`Debug`, `Clone`, ...) are **traits**: shared behaviour that types can implement. Phase 10 covers traits properly.
+These names (`Debug`, `Clone`, ...) are **traits**: shared behaviour that types can implement. Phase 11 covers traits properly.
 
 ## Tuple structs and unit-like structs
 

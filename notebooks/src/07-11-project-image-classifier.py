@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Project: an image classifier, end to end
 #
-# Companion notebook for **Phase 7, lesson 11** of the PyPath course.
+# Companion notebook for the **Project: an image classifier, end to end** lesson in Phase 7 of the PyPath course.
 #
 # You'll train a CNN on Fashion-MNIST with augmentation and a learning-rate schedule, evaluate it
 # properly (per-class accuracy, confusion matrix, error analysis), and package it for use in an
@@ -66,7 +66,7 @@ print("classes:", CLASSES)
 #
 # Three convolutional blocks (32 → 64 → 128 channels), then **global average pooling**: each of
 # the 128 final feature maps is averaged to a single number. That replaces a large dense layer,
-# so the network has far fewer parameters than lesson 8's CNN.
+# so the network has far fewer parameters than the CNN in the convolutional networks lesson.
 
 # %%
 def conv_block(c_in, c_out):
