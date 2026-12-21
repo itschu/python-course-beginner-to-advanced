@@ -1,5 +1,5 @@
 import { requireAdminApi } from "@/lib/admin";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,6 @@ export async function DELETE(_request: Request, ctx: RouteContext<"/api/admin/us
   if (session instanceof Response) return session;
   const { id } = await ctx.params;
   if (id === session.user.id) return Response.json({ error: "You can't delete your own account here" }, { status: 400 });
-  const { rowCount } = await pool!.query(`delete from "user" where id = $1`, [id]);
-  if (!rowCount) return Response.json({ error: "No such user" }, { status: 404 });
+  if (!(await db!.deleteUser(id))) return Response.json({ error: "No such user" }, { status: 404 });
   return Response.json({ deleted: true });
 }

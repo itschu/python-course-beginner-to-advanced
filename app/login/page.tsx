@@ -26,7 +26,7 @@ export default function LoginPage() {
             My progress page.
           </p>
           <p className="mt-2">
-            To enable accounts, add a Postgres database and set <code>DATABASE_URL</code> and{" "}
+            To enable accounts, add a Postgres or MySQL database and set <code>DATABASE_URL</code> and{" "}
             <code>BETTER_AUTH_SECRET</code>. The README explains each step.
           </p>
         </div>

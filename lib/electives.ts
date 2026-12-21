@@ -3,7 +3,7 @@ import "server-only";
 import { headers } from "next/headers";
 
 import { auth } from "@/lib/auth";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 
 /**
  * What the current visitor can do with an elective:
@@ -17,12 +17,8 @@ export type ElectiveAccess = "open" | "signed-out" | "not-enrolled" | "enrolled"
 export const isUnlocked = (access: ElectiveAccess) => access === "open" || access === "enrolled";
 
 export async function electiveAccess(slug: string): Promise<ElectiveAccess> {
-  if (!auth || !pool) return "open";
+  if (!auth || !db) return "open";
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) return "signed-out";
-  const { rowCount } = await pool.query(
-    "select 1 from elective_enrollment where user_id = $1 and elective_slug = $2",
-    [session.user.id, slug],
-  );
-  return rowCount ? "enrolled" : "not-enrolled";
+  return (await db.isEnrolled(session.user.id, slug)) ? "enrolled" : "not-enrolled";
 }
