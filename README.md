@@ -252,7 +252,8 @@ doesn't need it.
 
 1. In hPanel, create a MySQL database for the site, with a user and password. Use it only for this site.
 2. Add a Node.js website and connect it to this GitHub repository, so every push to the branch you choose is
-   deployed. Use the Next.js preset (build command `npm run build`) and Node.js 22 or newer.
+   deployed. Use the Next.js preset (build command `npm run build`) and Node.js 22: on
+   Node.js 24 the build fails there (see `turbopackPluginRuntimeStrategy` in `next.config.ts`).
 3. In the website's environment variables, add:
    - `DATABASE_URL`: `mysql://user:password@127.0.0.1:3306/database`. Use `127.0.0.1` rather than `localhost`, and
      the full user and database names as hPanel shows them (they start with your account's prefix).
