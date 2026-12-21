@@ -168,6 +168,7 @@ components/progress/    Progress store (browser storage, synced to the database 
 content/                Lessons (Markdown) and curriculum.ts (phases and resources); courses.ts lists the courses
 content/mobile/         The mobile course: curriculum.ts and its lessons
 lib/mobile/             React Native simulator (rn-runtime.mjs), its Web Worker and client, Expo Snack links
+lib/db/                 Database queries, for Postgres and for MySQL
 lib/                    Lesson parser, Markdown rendering, Python runner client, progress model
 public/pyodide-worker.js   Web worker that runs Python
 public/pyodide-harness.py  Grading harness (runs code, captures output and charts, runs tests)
@@ -213,11 +214,22 @@ python notebooks/src/07-06-pytorch-basics.py   # run a source directly (needs Py
 ## Accounts and cloud progress (optional)
 
 Without a database the site works fully and saves progress in the browser (with export/import on the
-**My progress** page). Add a Postgres database to let learners create accounts and sync progress and
-saved code across devices. Accounts use [Better Auth](https://www.better-auth.com/) with
+**My progress** page). Add a Postgres or MySQL/MariaDB database to let learners create accounts and sync
+progress and saved code across devices. Accounts use [Better Auth](https://www.better-auth.com/) with
 email/password, plus optional "Continue with GitHub".
 
-### Deploy to Vercel
+The same code runs on either database. The start of `DATABASE_URL` decides which one is used:
+
+| Database | `DATABASE_URL` | For example |
+| --- | --- | --- |
+| Postgres | `postgresql://user:password@host/database` | Vercel with Neon |
+| MariaDB or MySQL 9+ | `mysql://user:password@host:3306/database` | Hostinger |
+
+Percent-encode special characters in the password (`@` is `%40`, `#` is `%23`, `/` is `%2F`, `$` is `%24`, `%` is
+`%25`). Changing `DATABASE_URL` to another database doesn't copy anything across: accounts and progress stay in the
+old one. (On MySQL 8, Better Auth's tables get no foreign keys, so deleting an account would leave its sessions behind.)
+
+### Deploy to Vercel (Neon Postgres)
 
 1. Import this repository in Vercel. `vercel.json` declares two Vercel Services: the Next.js site and the
    FastAPI backend (served under `/match-api`), so set the project's Framework Preset to "Services". It deploys and works
@@ -233,15 +245,44 @@ email/password, plus optional "Continue with GitHub".
    callback URL `https://your-app.vercel.app/api/auth/callback/github`, then set `GITHUB_CLIENT_ID`
    and `GITHUB_CLIENT_SECRET` and redeploy.
 
+### Deploy to Hostinger (MySQL)
+
+Needs a Hostinger plan with Node.js websites. The FastAPI project in `backend/` isn't deployed there; the site
+doesn't need it.
+
+1. In hPanel, create a MySQL database for the site, with a user and password. Use it only for this site.
+2. Add a Node.js website and connect it to this GitHub repository, so every push to the branch you choose is
+   deployed. Use the Next.js preset (build command `npm run build`) and Node.js 22 or newer.
+3. In the website's environment variables, add:
+   - `DATABASE_URL`: `mysql://user:password@127.0.0.1:3306/database`. Use `127.0.0.1` rather than `localhost`, and
+     the full user and database names as hPanel shows them (they start with your account's prefix).
+   - `BETTER_AUTH_SECRET`: a long random string (`openssl rand -base64 32`)
+   - `BETTER_AUTH_URL`: your site's URL, e.g. `https://your-domain.com`
+4. Deploy (or redeploy). The build runs `scripts/migrate.mjs`, which creates the tables automatically, and a
+   **Sign in** button appears in the header.
+5. GitHub sign-in is optional and set up as in step 5 above, with your own domain in the callback URL.
+
 ### Locally
 
-Copy `.env.example` to `.env.local`, fill in `DATABASE_URL` and `BETTER_AUTH_SECRET` (any Postgres
-works, e.g. `vercel env pull` to reuse the Neon database, or a local Postgres), then:
+Copy `.env.example` to `.env.local`, fill in `DATABASE_URL` and `BETTER_AUTH_SECRET` (any Postgres, MySQL or
+MariaDB works, e.g. `vercel env pull` to reuse the Neon database, or one of the local databases below), then:
 
 ```bash
 npm run db:migrate   # create the tables
 npm run dev
 ```
+
+To run a database locally with Docker, pick one:
+
+```bash
+# DATABASE_URL=postgresql://postgres:dev@127.0.0.1:5432/postgres
+docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=dev postgres:17-alpine
+# DATABASE_URL=mysql://root:dev@127.0.0.1:3306/pypath
+docker run -d -p 127.0.0.1:3306:3306 -e MARIADB_ROOT_PASSWORD=dev -e MARIADB_DATABASE=pypath mariadb:12.3
+```
+
+The site's queries are in [`lib/db/`](lib/db/): `postgres.ts` and `mysql.ts` implement the same interface
+(`types.ts`), so a change to one needs the same change in the other.
 
 ### How sync works
 
@@ -254,7 +295,8 @@ npm run dev
   never merged into another.
 
 Tables: Better Auth's `user`, `session`, `account` and `verification`, plus `lesson_progress` and
-`elective_enrollment` ([`db/schema.sql`](db/schema.sql)).
+`elective_enrollment` ([`db/schema.sql`](db/schema.sql) for Postgres,
+[`db/schema.mysql.sql`](db/schema.mysql.sql) for MySQL).
 
 ### Admin dashboard
 
@@ -266,7 +308,7 @@ and can delete the account (for deletion requests).
 To get access:
 
 1. Sign up on the site with the email you want to use as an admin (or sign in, if you already have).
-2. Set `ADMIN_EMAILS` to that address (comma-separate several) in Vercel's environment variables or
+2. Set `ADMIN_EMAILS` to that address (comma-separate several) in your host's environment variables or
    `.env.local`, and redeploy or restart.
 3. Open **Admin** from the account menu, or go to `/admin`.
 
@@ -277,7 +319,7 @@ Signed-out visitors are sent to the sign-in page, and signed-in people who aren'
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` (or `POSTGRES_URL`) | Postgres connection string. Enables accounts and sync. |
+| `DATABASE_URL` (or `POSTGRES_URL`) | Postgres or MySQL/MariaDB connection string. Enables accounts and sync. |
 | `BETTER_AUTH_SECRET` | Secret for signing sessions. Required for accounts. |
 | `BETTER_AUTH_URL` | Public URL of the site. |
 | `ADMIN_EMAILS` | Optional. Comma-separated emails of the accounts that can open the `/admin` dashboard. |

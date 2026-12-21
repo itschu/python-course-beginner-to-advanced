@@ -13,7 +13,7 @@ export default async function AdminUsersPage({ searchParams }: PageProps<"/admin
   await requireAdminPage("/admin/users");
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 100) : "";
-  const page = Math.max(1, Number(params.page) || 1);
+  const page = Math.min(1_000_000, Math.max(1, Math.trunc(Number(params.page) || 1)));
   const { users, total, pageSize } = await listUsers(q, page);
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const codes = new Map(getElectives().map((e) => [e.slug, e.code]));

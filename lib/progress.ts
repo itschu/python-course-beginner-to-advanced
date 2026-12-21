@@ -1,6 +1,6 @@
 /**
  * Progress data model, shared by the browser (localStorage) and the server
- * (Postgres). Merging is commutative so two devices never lose each other's work:
+ * (the database). Merging is commutative so two devices never lose each other's work:
  * a passed exercise stays passed, the best quiz score wins, and saved code
  * comes from whichever copy was edited last.
  */
@@ -95,6 +95,9 @@ export function mergeProgress(a: ProgressData, b: ProgressData): ProgressData {
 const isoOr = (v: unknown, fallback: string) =>
   typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : fallback;
 
+/** Limit the length, then drop what databases refuse to store: null characters, and half an emoji left by the cut. */
+const storableCode = (code: string) => code.slice(0, MAX_CODE).replace(/[\0\uD800-\uDFFF]/gu, "");
+
 /** Coerce untrusted JSON (localStorage, request bodies, imports) into valid progress. */
 export function sanitizeLesson(input: unknown): LessonProgress | null {
   if (!input || typeof input !== "object") return null;
@@ -114,7 +117,7 @@ export function sanitizeLesson(input: unknown): LessonProgress | null {
       lesson.exercises[id] = {
         passed: e.passed === true,
         passedAt: e.passed === true ? isoOr(e.passedAt, now) : undefined,
-        code: typeof e.code === "string" ? e.code.slice(0, MAX_CODE) : undefined,
+        code: typeof e.code === "string" ? storableCode(e.code) : undefined,
         updatedAt: isoOr(e.updatedAt, now),
       };
     }
