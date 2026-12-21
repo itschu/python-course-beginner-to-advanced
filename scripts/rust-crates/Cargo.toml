@@ -1,0 +1,40 @@
+# The crates that Rust cells marked ```rust crates (and lessons with `crates: true`) may use.
+# scripts/validate_content.py builds them once into target/ (gitignored) and compiles each cell
+# against them with rustc --extern, like the Rust Playground, which offers these crates and more.
+#
+# Versions and features are the Playground's (https://play.rust-lang.org/meta/crates and the
+# Cargo.toml of rust-lang/rust-playground, compiler/base). Cargo.lock pins the rest of the graph
+# to the Playground's versions too. To follow a Playground update, change the versions here, run
+# `cargo update --manifest-path scripts/rust-crates/Cargo.toml`, and validate the Rust lessons.
+[package]
+name = "course-crates"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "=1.0.105"
+bytes = "=1.12.2"
+clap = { version = "=4.6.10", features = ["unstable-doc"] }
+csv = "=1.4.0"
+futures = { version = "=0.3.34", features = ["async-await", "compat", "executor", "io-compat", "std", "thread-pool"] }
+itertools = "=0.16.0"
+rand = { version = "=0.10.5", features = ["serde"] }
+rayon = "=1.12.0"
+regex = { version = "=1.13.2", features = ["perf"] }
+serde = { version = "=1.0.230", features = ["alloc", "derive", "rc"] }
+serde_json = { version = "=1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["fs", "full", "io-util", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+toml = { version = "=1.2.3", features = ["parse", "std"] }
+tracing = { version = "=0.1.45", features = ["std"] }
+tracing-subscriber = "=0.3.24"
+
+# Like the Playground's debug builds (it also sets codegen-units = 1 and incremental = false).
+[profile.dev]
+codegen-units = 1
+incremental = false
+debug = 0
