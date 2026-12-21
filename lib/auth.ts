@@ -36,6 +36,10 @@ function createAuth() {
         }
       : undefined,
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
+    // Sign-in attempts are limited per visitor, so Better Auth must know who is who. Behind Hostinger's proxy the real
+    // address is the last one in x-forwarded-for, and naming a proxy makes Better Auth read the list from that end
+    // (anything a visitor adds is further left). Vercel sends a single address, which works the same either way.
+    advanced: { ipAddress: { trustedProxies: ["127.0.0.1"] } },
     plugins: [nextCookies()],
   });
 }
