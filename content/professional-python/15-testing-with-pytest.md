@@ -390,3 +390,7 @@ def test_catch_swapped():
 - [ ] The documentation
 > Red (failing test), green (make it pass), refactor (clean up).
 :::
+
+## What's next
+
+Real code talks to databases, clocks, payment gateways and other services, which you don't want your tests to call for real. [Testing in depth](/learn/professional-python/testing-in-depth) shows how to replace them with fakes and mocks, test with generated inputs, and find out whether your tests would actually catch a bug.

@@ -5,40 +5,48 @@ minutes: 50
 kind: lesson
 ---
 
-Lists find items by **position**. Often you want to find things by **name** instead: the odds for a given bookmaker, the points for a given team, the settings for a given model. That's what dictionaries are for.
+Lists find items by **position**. Often you want to find things by **name** instead: the stock level of a product, the price for a postcode zone, the settings for a given model. That's what dictionaries are for.
 
 ## Dictionaries
 
 A **dictionary** (`dict`) maps **keys** to **values**:
 
 ```python
-points = {"Ashford City": 78, "Bramley Rovers": 71, "Castleton United": 65}
+stock = {"espresso beans": 78, "green tea": 71, "flapjack": 65}
 
-print(points["Bramley Rovers"])     # look up by key
-points["Dunmore Athletic"] = 60     # add a new key
-points["Ashford City"] += 3         # update an existing value
-print(points)
-print(len(points))
-print("Fairhaven FC" in points)     # `in` checks the keys
+print(stock["green tea"])         # look up by key
+stock["oat milk"] = 60            # add a new key
+stock["espresso beans"] -= 3      # update an existing value
+print(stock)
+print(len(stock))
+print("croissant" in stock)       # `in` checks the keys
 ```
 
-- Keys must be unique and immutable: strings, numbers and tuples are fine; lists aren't.
+- Keys must be unique and **hashable**. Python finds a key by computing a number from it, its *hash*, and going straight to that spot, which is why lookups are fast. That only works if the key can never change after it's stored, so strings, numbers, tuples of those, and `frozenset`s can be keys; lists, dicts and sets can't. Try `hash("tea")` and `hash([1, 2])` to see the difference.
 - Values can be anything, including lists and other dictionaries.
 - Looking up a key is very fast, even with millions of keys.
 
 Looking up a missing key raises a `KeyError`:
 
 ```python expect-error
-points = {"Ashford City": 78}
-print(points["Fairhaven FC"])
+stock = {"espresso beans": 78}
+print(stock["croissant"])
 ```
 
 Use `.get()` to supply a default instead:
 
 ```python
-points = {"Ashford City": 78}
-print(points.get("Fairhaven FC"))        # None
-print(points.get("Fairhaven FC", 0))     # 0
+stock = {"espresso beans": 78}
+print(stock.get("croissant"))        # None
+print(stock.get("croissant", 0))     # 0
+```
+
+A tuple key is the natural way to look something up by two things at once, such as a delivery price by zone and weight band:
+
+```python
+price_pence = {("A", "small"): 399, ("A", "large"): 699, ("B", "small"): 549}
+print(price_pence[("B", "small")])
+print(hash(("B", "small")) == hash(("B", "small")))   # the same tuple always hashes the same
 ```
 
 ## Looping over a dictionary
@@ -70,48 +78,70 @@ print(epochs, settings)
 
 ## Counting with a dictionary
 
-Counting how often things occur is one of the most common jobs in data analysis:
+Counting how often things occur is one of the most common jobs in data analysis. Here, the status codes a web server returned:
 
 ```python
-results = ["H", "A", "H", "D", "H", "A", "H"]
+statuses = ["200", "404", "200", "500", "200", "404", "200"]
 
 counts = {}
-for r in results:
-    counts[r] = counts.get(r, 0) + 1
+for s in statuses:
+    counts[s] = counts.get(s, 0) + 1
 print(counts)
 ```
 
-`counts.get(r, 0)` means "the current count, or 0 if we haven't seen this one yet". The standard library has a ready-made tool for this, `collections.Counter`:
+`counts.get(s, 0)` means "the current count, or 0 if we haven't seen this one yet". The standard library has a ready-made tool for this, `collections.Counter`:
 
 ```python
 from collections import Counter
 
-results = ["H", "A", "H", "D", "H", "A", "H"]
-c = Counter(results)
+statuses = ["200", "404", "200", "500", "200", "404", "200"]
+c = Counter(statuses)
 print(c)
 print(c.most_common(1))
 ```
 
 ## Grouping
 
-Collecting items into groups is the other classic pattern:
+Collecting items into groups is the other classic pattern. Here, an online shop's orders grouped by customer:
 
 ```python
-matches = [
-    ("Ashford City", 2), ("Bramley Rovers", 1), ("Ashford City", 0),
-    ("Bramley Rovers", 3), ("Ashford City", 4),
+orders = [
+    ("C-104", 25.00), ("C-221", 12.50), ("C-104", 40.00),
+    ("C-221", 7.25), ("C-104", 18.00),
 ]
 
-goals_by_team = {}
-for team, goals in matches:
-    if team not in goals_by_team:
-        goals_by_team[team] = []
-    goals_by_team[team].append(goals)
+spend_by_customer = {}
+for customer, amount in orders:
+    if customer not in spend_by_customer:
+        spend_by_customer[customer] = []
+    spend_by_customer[customer].append(amount)
 
-print(goals_by_team)
-for team, goals in goals_by_team.items():
-    print(f"{team}: average {sum(goals) / len(goals):.2f}")
+print(spend_by_customer)
+for customer, amounts in spend_by_customer.items():
+    print(f"{customer}: {len(amounts)} orders, average £{sum(amounts) / len(amounts):.2f}")
 ```
+
+The "if the key is missing, start an empty list" step is so common that there are two shortcuts for it. `setdefault(key, default)` returns the value for `key`, inserting `default` first if the key is missing. `collections.defaultdict(list)` is a dictionary that creates an empty list by itself the first time you use a missing key:
+
+```python
+from collections import defaultdict
+
+orders = [("C-104", 25.00), ("C-221", 12.50), ("C-104", 40.00)]
+
+by_customer = {}
+for customer, amount in orders:
+    by_customer.setdefault(customer, []).append(amount)   # a normal dict
+print(by_customer)
+
+by_customer = defaultdict(list)
+for customer, amount in orders:
+    by_customer[customer].append(amount)                  # missing keys start as []
+print(dict(by_customer))
+print(by_customer["C-999"])          # careful: just *reading* a missing key adds it
+print(sorted(by_customer))
+```
+
+Both give the same result. `defaultdict` reads more cleanly in a loop; its catch is that even *looking up* a missing key adds it, so pass it on as a normal `dict(...)` once it's built. `defaultdict(int)` works the same way for counting.
 
 When you meet pandas, this is `groupby`. Knowing how it works by hand makes pandas much less magical.
 
@@ -120,20 +150,20 @@ When you meet pandas, this is `groupby`. Knowing how it works by hand makes pand
 Real data (especially JSON from web APIs) is often dictionaries inside lists inside dictionaries:
 
 ```python
-match = {
-    "home": "Ashford City",
-    "away": "Bramley Rovers",
-    "score": {"home": 2, "away": 1},
-    "odds": [
-        {"bookmaker": "A", "home": 2.10},
-        {"bookmaker": "B", "home": 2.25},
+order = {
+    "id": "ORD-5531",
+    "customer": {"name": "Priya Shah", "postcode": "BS1 4DJ"},
+    "lines": [
+        {"sku": "KT-100", "qty": 1, "price": 24.99},
+        {"sku": "MUG-07", "qty": 4, "price": 6.50},
     ],
 }
 
-print(match["score"]["home"])
-print(match["odds"][1]["bookmaker"])
-best = max(match["odds"], key=lambda o: o["home"])   # more on this next lesson
-print(best)
+print(order["customer"]["postcode"])
+print(order["lines"][1]["sku"])
+priciest = max(order["lines"], key=lambda line: line["price"])   # more on this next lesson
+print(priciest)
+print(sum(line["qty"] * line["price"] for line in order["lines"]))
 ```
 
 ## Sets
@@ -141,23 +171,23 @@ print(best)
 A **set** is an unordered collection of **unique** values:
 
 ```python
-teams_played = ["Ashford City", "Bramley Rovers", "Ashford City", "Castleton United", "Bramley Rovers"]
-unique = set(teams_played)
+buyers = ["C-104", "C-221", "C-104", "C-387", "C-221"]
+unique = set(buyers)
 print(unique)
 print(len(unique))
-print("Ashford City" in unique)
+print("C-104" in unique)
 ```
 
-Sets support maths-style operations:
+Sets support maths-style operations. Comparing who bought in two months is a one-liner each:
 
 ```python
-season_1 = {"Ashford City", "Bramley Rovers", "Castleton United"}
-season_2 = {"Bramley Rovers", "Castleton United", "Dunmore Athletic"}
+january = {"C-104", "C-221", "C-387"}
+february = {"C-221", "C-387", "C-450"}
 
-print(season_1 & season_2)   # in both (intersection)
-print(season_1 | season_2)   # in either (union)
-print(season_1 - season_2)   # relegated: in season 1 but not 2
-print(season_2 - season_1)   # promoted
+print(january & february)   # in both: retained customers (intersection)
+print(january | february)   # in either (union)
+print(january - february)   # lost: bought in January but not February
+print(february - january)   # new in February
 ```
 
 Checking `x in some_set` is very fast, much faster than `x in some_list` for big collections.
@@ -298,7 +328,13 @@ Turn both lists into sets and use `-` (difference). Then `sorted()` turns each s
 - [x] `(2024, 8)`
 - [ ] `["a", "b"]`
 - [x] `42`
-> Keys must be immutable. Lists can change, so they can't be keys.
+> Keys must be hashable, which in practice means unchangeable. Lists can change, so they can't be keys.
+
+? `counts = defaultdict(int)`, then `if counts["tea"] > 5: ...`. What's in `counts` afterwards?
+- [ ] Nothing: you only read it
+- [x] `{"tea": 0}`: reading a missing key added it
+- [ ] A KeyError was raised
+> A defaultdict creates missing keys on any lookup. Use `counts.get("tea", 0)` if you only want to read.
 
 ? What is `len(set([1, 1, 2, 3, 3, 3]))`?
 - [ ] 6

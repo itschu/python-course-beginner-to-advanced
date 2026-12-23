@@ -7,7 +7,7 @@ kind: checkpoint
 
 This checkpoint mixes everything from Phase 1. Aim to complete it **without** hints or solutions. If you get stuck, that's useful information: go back to the lesson that covers it, then come back.
 
-**Passing standard:** all four exercises pass and you score at least 10/12 on the quiz.
+**Passing standard:** all five exercises pass and you score at least 14/18 on the quiz.
 
 :::quiz phase1-final Phase 1 quiz
 ? What does this print?
@@ -91,6 +91,42 @@ result = f(3) + f(2, 3)
 - [ ] `["A", "B", "C"]`
 - [ ] `["b", "A", "c"]`
 > Uppercase letters sort before lowercase ones. Use `key=str.lower` for case-insensitive sorting.
+
+? A delivery app stores `datetime.now()` on servers in London and Frankfurt. What's wrong?
+- [x] The times are naive and in different zones, so they can't be compared reliably
+- [ ] Nothing, as long as both servers have the right time
+- [ ] `datetime.now()` doesn't include seconds
+> Store aware UTC times (`datetime.now(timezone.utc)`) and convert to local time only for display.
+
+? Which pattern check accepts `"AB-1234"` but rejects `"AB-1234x"`?
+- [ ] `re.search(r"[A-Z]{2}-\d{4}", code)`
+- [x] `re.fullmatch(r"[A-Z]{2}-\d{4}", code)`
+- [ ] `re.match(r"[A-Z]{2}-\d{4}", code)`
+> `search` and `match` are happy with extra characters after the pattern; `fullmatch` needs the whole string to fit.
+
+? Your code catches a `ValueError` from `float()` and raises its own `InvalidReading`. How should it raise it?
+- [x] `raise InvalidReading("bad reading") from error`
+- [ ] `raise InvalidReading("bad reading")` after printing the old error
+- [ ] `return InvalidReading("bad reading")`
+> `from error` keeps the original as the cause, so whoever debugs it sees both.
+
+? After `groups = defaultdict(list)`, what does `groups["new"].append(1)` do?
+- [x] Creates the key `"new"` with an empty list, then appends 1
+- [ ] Raises a KeyError
+- [ ] Does nothing, because the key is missing
+> A defaultdict creates missing values with the function you gave it (`list` makes `[]`).
+
+? Which is the safest way to rewrite an important file?
+- [ ] Open it with `"w"` and write the new contents
+- [x] Write a temporary file, then `os.replace` it over the old one
+- [ ] Delete it, then write a new one
+> A crash halfway through can't leave a half-written file in place.
+
+? A CSV from an old Windows system shows `CafÃ©` in your output. What's the likely fix?
+- [ ] `text.replace("Ã©", "é")` everywhere
+- [x] Open it with the encoding it was really written in, rather than guessing
+- [ ] Use `.title()`
+> The bytes were decoded with the wrong encoding. Ask or check which one it uses, and pass it to `open`.
 :::
 
 :::exercise cp1-parse Parse results safely
@@ -249,6 +285,74 @@ def test_size():
 def test_other_file():
     """Works for another file"""
     assert column_summary("data/matches.csv", "AvgH") == ref("data/matches.csv", "AvgH")
+:::
+
+:::exercise cp1-errors-by-day Server errors per day
+An online shop's web server writes log lines like `2026-07-01T23:30:05Z GET /basket 503 1840ms` (UTC time, method, path, status, duration). Complete `errors_by_day(lines)`. Return a dict mapping each **UK date** (as an ISO string like `"2026-07-02"`) to the number of server errors (status 500 to 599) on that day. Skip lines that don't fit the format.
+
+The shop works in UK time, so convert each timestamp to `ZoneInfo("Europe/London")` before taking its date: 23:30 UTC in summer is already the next day in the UK.
+
+@@starter
+import tzdata
+import re
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+def errors_by_day(lines):
+    pass
+
+@@solution
+import tzdata
+import re
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+UK = ZoneInfo("Europe/London")
+LINE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z [A-Z]+ \S+ (\d{3}) \d+ms")
+
+def errors_by_day(lines):
+    counts = {}
+    for line in lines:
+        match = LINE.fullmatch(line.strip())
+        if match is None:
+            continue
+        stamp, status = match.groups()
+        if not 500 <= int(status) <= 599:
+            continue
+        when = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+        day = when.astimezone(UK).date().isoformat()
+        counts[day] = counts.get(day, 0) + 1
+    return counts
+
+@@tests
+import tzdata  # the time zone database (the browser loads it on demand)
+
+LINES = [
+    "2026-07-01T10:00:00Z GET /basket 200 85ms",
+    "2026-07-01T10:05:00Z POST /checkout 503 1840ms",
+    "2026-07-01T22:59:59Z GET /basket 500 90ms",
+    "2026-07-01T23:30:05Z GET /basket 503 1840ms",
+    "-- deploy started --",
+    "2026-07-02T08:00:00Z GET /search 404 12ms",
+    "2026-12-01T23:30:00Z GET /basket 502 40ms",
+    "2026-12-01T23:31:00Z GET /basket 5000 40ms",
+]
+
+def test_counts_by_uk_day():
+    """Errors are counted on their UK date"""
+    got = errors_by_day(LINES)
+    assert got == {"2026-07-01": 2, "2026-07-02": 1, "2026-12-01": 1}, f"got {got}"
+
+def test_only_server_errors():
+    """200s and 404s aren't counted"""
+    assert errors_by_day(["2026-07-01T10:00:00Z GET / 200 5ms", "2026-07-01T10:00:00Z GET / 404 5ms"]) == {}
+
+def test_empty():
+    """No lines, no errors"""
+    assert errors_by_day([]) == {}
+
+@@hint
+Use a regex with `fullmatch` to pull out the timestamp and the status. Then `datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).astimezone(UK).date()`.
 :::
 
 ## Phase 1 complete
