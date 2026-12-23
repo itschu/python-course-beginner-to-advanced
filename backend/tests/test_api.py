@@ -1,8 +1,11 @@
 import math
+from datetime import datetime
 
 import pytest
 
 pytestmark = pytest.mark.anyio
+
+FIXTURE = {"home": "Fairhaven FC", "away": "Lakeside Rangers"}
 
 
 async def test_health_is_public(client, goal_model):
@@ -16,14 +19,16 @@ async def test_teams(client):
     assert len(teams) == 20 and "Fairhaven FC" in teams and teams == sorted(teams)
 
 
-@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}])
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}, {"X-API-Key": "dev-key"}])
 async def test_predictions_need_a_valid_key(client, headers):
-    r = await client.get("/predictions", params={"home": "Fairhaven FC", "away": "Lakeside Rangers"}, headers=headers)
+    """No key, a wrong key, and the published development key (not configured here) are all refused."""
+    r = await client.post("/predictions", json=FIXTURE, headers=headers)
     assert r.status_code == 401
+    assert (await client.get("/predictions/log", headers=headers)).status_code == 401
 
 
 async def test_prediction(client, auth, goal_model):
-    r = await client.get("/predictions", params={"home": "Fairhaven FC", "away": "Lakeside Rangers"}, headers=auth)
+    r = await client.post("/predictions", json=FIXTURE, headers=auth)
     assert r.status_code == 200
     body = r.json()
     probs = body["probabilities"]
@@ -33,22 +38,37 @@ async def test_prediction(client, auth, goal_model):
     assert r.headers["X-Request-ID"]
 
 
+async def test_get_does_not_predict_or_write(client, auth):
+    """Predicting writes to the log, so it's a POST; a GET (which caches and prefetchers repeat) is refused."""
+    r = await client.get("/predictions", params=FIXTURE, headers=auth)
+    assert r.status_code == 405
+    assert (await client.get("/predictions/log", headers=auth)).json() == []
+
+
 async def test_home_advantage(client, auth):
     """The same two teams: each is more likely to win at home."""
-    a = (await client.get("/predictions", params={"home": "Ashford City", "away": "Bramley Rovers"}, headers=auth)).json()
-    b = (await client.get("/predictions", params={"home": "Bramley Rovers", "away": "Ashford City"}, headers=auth)).json()
+    a = (await client.post("/predictions", json={"home": "Ashford City", "away": "Bramley Rovers"}, headers=auth)).json()
+    b = (await client.post("/predictions", json={"home": "Bramley Rovers", "away": "Ashford City"}, headers=auth)).json()
     assert a["probabilities"]["home"] > b["probabilities"]["away"]
     assert b["probabilities"]["home"] > a["probabilities"]["away"]
 
 
 async def test_unknown_team(client, auth):
-    r = await client.get("/predictions", params={"home": "Fairhaven FC", "away": "Real Madrid"}, headers=auth)
+    r = await client.post("/predictions", json={"home": "Fairhaven FC", "away": "Real Madrid"}, headers=auth)
     assert r.status_code == 404 and "Real Madrid" in r.json()["detail"]
 
 
-async def test_same_team(client, auth):
-    r = await client.get("/predictions", params={"home": "Fairhaven FC", "away": "Fairhaven FC"}, headers=auth)
-    assert r.status_code == 422
+async def test_invalid_fixtures(client, auth):
+    for body in [{"home": "Fairhaven FC", "away": "Fairhaven FC"}, {"home": "Fairhaven FC"}, {"home": "", "away": "x"}]:
+        assert (await client.post("/predictions", json=body, headers=auth)).status_code == 422, body
+
+
+async def test_single_prediction_is_logged(client, auth):
+    await client.post("/predictions", json=FIXTURE, headers=auth)
+    log = (await client.get("/predictions/log", headers=auth)).json()
+    assert [(e["home"], e["away"]) for e in log] == [("Fairhaven FC", "Lakeside Rangers")]
+    created = datetime.fromisoformat(log[0]["created_at"])
+    assert created.utcoffset() is not None and created.utcoffset().total_seconds() == 0   # UTC, with its offset
 
 
 async def test_batch_and_log(client, auth):
@@ -58,6 +78,18 @@ async def test_batch_and_log(client, auth):
 
     log = (await client.get("/predictions/log", headers=auth)).json()
     assert [entry["home"] for entry in log] == ["Oakvale Rovers", "Ashford City"]      # newest first
+
+
+async def test_log_shows_only_the_callers_predictions(client, auth, other_auth):
+    await client.post("/predictions", json={"home": "Ashford City", "away": "Bramley Rovers"}, headers=auth)
+    await client.post("/predictions", json={"home": "Oakvale Rovers", "away": "Kingsport United"}, headers=other_auth)
+    await client.post("/predictions", json=FIXTURE, headers=auth)
+
+    mine = (await client.get("/predictions/log", headers=auth)).json()
+    theirs = (await client.get("/predictions/log", headers=other_auth)).json()
+    assert [e["home"] for e in mine] == ["Fairhaven FC", "Ashford City"]
+    assert [e["home"] for e in theirs] == ["Oakvale Rovers"]
+    assert (await client.get("/predictions/log", params={"limit": 1}, headers=auth)).json()[0]["home"] == "Fairhaven FC"
 
 
 async def test_batch_limits(client, auth):

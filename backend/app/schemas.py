@@ -1,8 +1,8 @@
 """Request and response models: the API's public contract."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Fixture(BaseModel):
@@ -46,6 +46,13 @@ class LoggedPrediction(BaseModel):
     p_draw: float
     p_away: float
     model_version: str
+
+    @field_validator("created_at")
+    @classmethod
+    def in_utc(cls, value: datetime) -> datetime:
+        # The log stores UTC. PostgreSQL returns it with the offset; SQLite drops the offset, so add it back
+        # rather than send clients a time they could mistake for local time.
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 class Health(BaseModel):

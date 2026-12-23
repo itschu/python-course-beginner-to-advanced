@@ -36,7 +36,9 @@ verify_password("guess", stored)
 print(f"one check takes {1000 * (time.perf_counter() - start):.0f} ms: fine for a login, painful for an attacker")
 ```
 
-A bcrypt hash is self-describing: `$2b$` is the algorithm version, `12` is the cost (2¹² rounds of work), and the rest is the 22-character salt followed by the hash itself. So `checkpw` needs nothing but the password and the stored string. (bcrypt only uses a password's first 72 bytes; recent versions raise an error for longer ones, so cap the length in your input model.)
+A bcrypt hash is self-describing: `$2b$` is the algorithm version, `12` is the cost (2¹² rounds of work), and the rest is the 22-character salt followed by the hash itself. So `checkpw` needs nothing but the password and the stored string.
+
+bcrypt only ever uses a password's first **72 bytes**. Older versions of the `bcrypt` package silently ignored the rest; version 5 raises `ValueError: password cannot be longer than 72 bytes`, in `hashpw` and in `checkpw`. An endpoint that passes a long password straight in therefore crashes with a 500. Cap the length in your input models, and count **bytes**, not characters: `"é" * 40` is 40 characters but 80 bytes in UTF-8. The login example below shows how. (Argon2, mentioned next, has no such limit.)
 
 :::tip In production
 bcrypt is a solid choice. **Argon2** is the newer standard; FastAPI's documentation recommends the `pwdlib` package with Argon2: `PasswordHash.recommended().hash(password)` and `.verify(password, hash)`. Whatever you use, compare secrets with `hmac.compare_digest` (or the library's own check), which takes the same time whether the first or the last character differs, so response times leak nothing.
@@ -81,6 +83,8 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="h
 
 Because the check is a dependency, protecting another endpoint is one extra parameter. You can also protect a whole router: `APIRouter(dependencies=[Depends(require_api_key)])`.
 
+Configure the valid hashes through an environment variable, and make it **required**. The course's companion project (`backend/`) refuses to start without `API_KEY_HASHES`: a default value would be a key that works on every deployment whose owner forgot to set one, and any key printed in documentation is public.
+
 ## Bearer tokens for users
 
 For people, the usual flow is:
@@ -119,7 +123,8 @@ def decode_token(token: str) -> dict:
     except ValueError:
         raise ValueError("malformed token")
     expected = hmac.new(SECRET, f"{header}.{payload}".encode(), hashlib.sha256).digest()
-    if not hmac.compare_digest(b64url(expected), signature):
+    # Compare bytes: compare_digest raises TypeError for str containing non-ASCII characters
+    if not hmac.compare_digest(b64url(expected).encode(), signature.encode()):
         raise ValueError("bad signature")
     claims = json.loads(b64url_decode(payload))
     if claims["exp"] < time.time():
@@ -157,7 +162,7 @@ import bcrypt
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 SECRET = secrets.token_bytes(32)
 
@@ -172,7 +177,7 @@ def create_token(claims, minutes=30):
 
 def decode_token(token):
     head, body, sig = token.split(".")
-    if not hmac.compare_digest(b64url(hmac.new(SECRET, f"{head}.{body}".encode(), hashlib.sha256).digest()), sig):
+    if not hmac.compare_digest(b64url(hmac.new(SECRET, f"{head}.{body}".encode(), hashlib.sha256).digest()).encode(), sig.encode()):
         raise ValueError("bad signature")
     claims = json.loads(b64url_decode(body))
     if claims["exp"] < time.time():
@@ -189,10 +194,19 @@ USERS = {
     "ada@example.com": {"id": 1, "role": "admin", "password_hash": hash_password("lovelace-1815")},
     "bob@example.com": {"id": 2, "role": "user", "password_hash": hash_password("builder-2024")},
 }
+# Checked against when the email is unknown, so every login runs bcrypt once (same cost as real hashes)
+DUMMY_HASH = hash_password("no account has this password")
 
 class Login(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=1, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def fits_bcrypt(cls, value: str) -> str:
+        if len(value.encode()) > 72:                  # 72 characters can be up to 288 bytes
+            raise ValueError("password must be at most 72 bytes")
+        return value
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -214,7 +228,9 @@ app = FastAPI()
 @app.post("/auth/login")
 async def login(body: Login):
     user = USERS.get(body.email)
-    if user is None or not verify_password(body.password, user["password_hash"]):
+    # Always run bcrypt: skipping it for unknown emails would make them answer much faster
+    password_ok = verify_password(body.password, user["password_hash"] if user else DUMMY_HASH)
+    if user is None or not password_ok:
         raise HTTPException(status_code=401, detail="Incorrect email or password")   # same message either way
     return {"access_token": create_token({"sub": str(user["id"]), "role": user["role"]}), "token_type": "bearer"}
 
@@ -228,6 +244,8 @@ async def recalculate(admin: dict = Depends(require_admin)):
 
 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
     print("wrong password:", (await client.post("/auth/login", json={"email": "bob@example.com", "password": "x"})).status_code)
+    print("unknown email: ", (await client.post("/auth/login", json={"email": "eve@example.com", "password": "x"})).status_code)
+    print("80-byte password:", (await client.post("/auth/login", json={"email": "bob@example.com", "password": "é" * 40})).status_code)
     bob = (await client.post("/auth/login", json={"email": "bob@example.com", "password": "builder-2024"})).json()["access_token"]
     ada = (await client.post("/auth/login", json={"email": "ada@example.com", "password": "lovelace-1815"})).json()["access_token"]
     print("no token:", (await client.get("/me")).status_code)
@@ -236,16 +254,190 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="h
     print("ada admin:", (await client.post("/admin/recalculate-ratings", headers={"Authorization": f"Bearer {ada}"})).json())
 ```
 
-Notice the layering: `require_admin` depends on `current_user`, which depends on the bearer header. Each endpoint just declares what it needs. The login returns the same error for an unknown email and a wrong password, so attackers can't use it to discover which emails have accounts.
+Notice the layering: `require_admin` depends on `current_user`, which depends on the bearer header. Each endpoint just declares what it needs. An 80-byte password gets a clean 422 from the `Login` model instead of a crash inside bcrypt (apply the same limit when people choose a password).
+
+### Same message, same time
+
+The login returns the same error for an unknown email and a wrong password, so the **message** doesn't reveal which emails have accounts. The **time** can. A natural first version, `if user is None or not verify_password(...)`, skips bcrypt entirely for unknown emails, so they're answered almost instantly while real accounts take as long as one bcrypt check. That's why the endpoint above checks the password against `DUMMY_HASH` when there's no user. Here are the two versions timed side by side:
+
+```python
+import statistics
+import time
+
+import bcrypt
+
+def hash_password(pw):
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt(rounds=10)).decode()
+
+def verify_password(pw, stored):
+    return bcrypt.checkpw(pw.encode(), stored.encode())
+
+USERS = {"bob@example.com": hash_password("builder-2024")}
+DUMMY_HASH = hash_password("no account has this password")
+
+def login_leaky(email, password):
+    stored = USERS.get(email)
+    return stored is not None and verify_password(password, stored)      # bcrypt only for real accounts
+
+def login_even(email, password):
+    stored = USERS.get(email)
+    ok = verify_password(password, stored or DUMMY_HASH)                 # bcrypt every time
+    return stored is not None and ok
+
+def median_ms(login, email, tries=5):
+    times = []
+    for _ in range(tries):
+        start = time.perf_counter()
+        login(email, "wrong guess")
+        times.append(1000 * (time.perf_counter() - start))
+    return statistics.median(times)
+
+for login in (login_leaky, login_even):
+    known, unknown = median_ms(login, "bob@example.com"), median_ms(login, "nobody@example.com")
+    print(f"{login.__name__:12} real account {known:7.2f} ms, unknown email {unknown:7.2f} ms")
+```
+
+With the leaky version, an attacker can time a list of email addresses and learn which have accounts, then target those with phishing or password guessing. With the dummy hash, both cases cost one bcrypt check and take about the same time. Close the same leak in the other places that reveal accounts: sign-up ("that email is already registered"; send an email to the address instead) and password reset ("if that address has an account, we've sent a link").
 
 FastAPI also provides `OAuth2PasswordBearer`, which plugs the standard OAuth2 password flow into the `/docs` page's **Authorize** button (it needs the `python-multipart` package for form data). The logic is the same as above.
+
+## Object-level authorisation: is this *yours*?
+
+Authentication says who's calling; role checks say what *kind* of thing they may do. Neither answers the question most APIs get wrong: may this user see **this particular** record? An endpoint like `GET /bets/{bet_id}` that checks the token and then returns whatever id was asked for lets any logged-in user read everyone's bets by counting upwards. This is **broken object-level authorisation** (BOLA), first in the OWASP API Security Top 10 below, and it's found in production APIs all the time because every test written by the record's owner passes.
+
+```python
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException
+
+BETS = {
+    101: {"id": 101, "owner_id": 1, "match": "Ashford v Bramley", "stake_pence": 1000},
+    102: {"id": 102, "owner_id": 2, "match": "Dunmore v Castleton", "stake_pence": 2500},
+}
+
+async def current_user_id(x_user_id: int = Header()) -> int:
+    """Stands in for the token check above: in real code, decode the bearer token."""
+    return x_user_id
+
+app = FastAPI()
+
+@app.get("/leaky/bets/{bet_id}")
+async def get_bet_leaky(bet_id: int, user_id: int = Depends(current_user_id)):
+    if bet_id not in BETS:
+        raise HTTPException(status_code=404, detail="Bet not found")
+    return BETS[bet_id]                                  # authenticated, but whose bet is it?
+
+@app.get("/bets/{bet_id}")
+async def get_bet(bet_id: int, user_id: int = Depends(current_user_id)):
+    bet = BETS.get(bet_id)
+    if bet is None or bet["owner_id"] != user_id:        # in SQL: WHERE id = :bet_id AND owner_id = :user_id
+        raise HTTPException(status_code=404, detail="Bet not found")
+    return bet
+
+async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    as_user_1 = {"X-User-Id": "1"}
+    print("leaky, user 1 asks for bet 102:", (await client.get("/leaky/bets/102", headers=as_user_1)).json())
+    print("fixed, user 1 asks for bet 102:", (await client.get("/bets/102", headers=as_user_1)).status_code)
+    print("fixed, user 1 asks for bet 101:", (await client.get("/bets/101", headers=as_user_1)).json()["match"])
+```
+
+Habits that prevent it:
+
+- **Scope every query by owner** (`WHERE owner_id = :current_user`), rather than loading the record and checking afterwards; then a forgotten check can't leak anything. Lists, updates and deletes need it just as much as reads.
+- **Answer 404, not 403**, for other people's records, so the API doesn't confirm that a record with that id exists.
+- Random ids (UUIDs) make guessing harder but are **not** a fix: ids leak through URLs, logs and shared links.
+- **Write the test from the attacker's side**: log in as user A, ask for user B's record, expect 404. The project's tests should include one for every endpoint that takes an id.
+
+The same thinking applies to **properties**: a user may update their own profile, but not its `is_admin` or `credit_limit` fields. Separate input models without those fields, as in [Data validation with Pydantic](/learn/backend/pydantic-validation), stop that.
+
+## Refresh tokens and revocation
+
+The signed tokens above have a weakness that's also their strength: the server checks them without looking anything up, so it can't take one back. A stolen token works until it expires. The usual design keeps two tokens:
+
+- a short-lived **access token** (5 to 15 minutes), the signed token above, sent with every request;
+- a long-lived **refresh token** (days or weeks), a random string stored by the server (as a hash, like a password), used only to get new access tokens.
+
+The server can revoke a refresh token at any time (logout, password change, a lost phone), and a revoked user loses access within minutes, when their access token expires. **Rotation** makes theft visible: each refresh returns a *new* refresh token and retires the old one. If a retired token is ever used again, either the user or a thief has a copy, and the server can't tell which, so it revokes the whole chain:
+
+```python
+import hashlib
+import secrets
+
+class RefreshStore:
+    """Refresh tokens, stored by hash. Each login starts a 'family'; rotation passes it on."""
+    def __init__(self):
+        self.tokens, self.revoked_families = {}, set()
+
+    def issue(self, user_id, family=None):
+        token = secrets.token_urlsafe(32)
+        family = family or secrets.token_hex(8)
+        self.tokens[hashlib.sha256(token.encode()).hexdigest()] = {"user": user_id, "family": family, "used": False}
+        return token
+
+    def rotate(self, token):
+        record = self.tokens.get(hashlib.sha256(token.encode()).hexdigest())
+        if record is None or record["family"] in self.revoked_families:
+            raise PermissionError("invalid or revoked refresh token")
+        if record["used"]:                                   # a retired token came back: someone has a copy
+            self.revoked_families.add(record["family"])
+            raise PermissionError("refresh token reused: every session from this login is now signed out")
+        record["used"] = True
+        return self.issue(record["user"], record["family"])  # the caller also gets a fresh access token
+
+store = RefreshStore()
+r1 = store.issue(user_id=42)              # login
+r2 = store.rotate(r1)                     # the app refreshes: r1 is now retired
+stolen = r1                               # ...but malware copied r1 earlier
+for who, token in [("attacker with r1", stolen), ("real app with r2", r2)]:
+    try:
+        store.rotate(token)
+        print(who, "-> new tokens")
+    except PermissionError as e:
+        print(who, "->", e)
+```
+
+The real user has to log in again, which is the point: the thief is locked out too. In a real system the store is a database table with expiry times, and logout deletes the family.
+
+Access tokens can still be revoked early, at a price: keep a short-lived denylist of token ids (`jti` claims) until they expire, or store a per-user "tokens issued before this time are invalid" timestamp and check it on each request. Both mean a lookup per request, which gives up the main advantage of signed tokens, so most systems accept a few minutes' delay instead. For browser apps, many teams skip bearer tokens entirely and use a server-side session id in a cookie marked `HttpOnly`, `Secure` and `SameSite`, which JavaScript can't read and the server can revoke instantly.
+
+## Signing in with someone else: OAuth 2.0 and OpenID Connect
+
+"Continue with Google" and "Sign in with GitHub" use **OAuth 2.0**, a standard for letting one service act on a user's behalf at another, and **OpenID Connect** (OIDC), a layer on top that adds who the user is. The flow for a web app, the **authorization code flow with PKCE**:
+
+1. Your app sends the browser to the provider's sign-in page with your client id, a redirect URL, the scopes you want (`openid email`), a random `state` value, and a PKCE challenge (a hash of a secret it keeps).
+2. The user signs in there and agrees. Your app never sees their password.
+3. The provider redirects back to your URL with a short-lived **code** and the same `state`. Your server checks the `state` matches, which stops attackers feeding it someone else's code.
+4. Your server exchanges the code, plus its client secret and the PKCE secret, for tokens directly with the provider.
+5. The **ID token** (a JWT signed by the provider) says who the user is; your server verifies its signature, issuer, audience (your client id) and expiry, then creates its own session. The **access token** is for calling the provider's API, not your own.
+
+Never implement this from scratch. Use a maintained library (Authlib in Python), your framework's auth package, or a managed identity service (Auth0, Clerk, Amazon Cognito, Keycloak if you host it yourself), and register exact redirect URLs. The course site itself signs people in with GitHub through Better Auth.
+
+## The OWASP API Security Top 10
+
+OWASP, a non-profit security community, publishes a list of the most common API security risks. The 2023 edition, and where this course deals with each:
+
+| Risk | In short | Where it's handled |
+| --- | --- | --- |
+| API1 Broken object level authorisation | Reading or changing other users' records by id | Scope queries by owner (above) |
+| API2 Broken authentication | Weak login, token or key handling | Password hashing, tokens, the login above |
+| API3 Broken object property level authorisation | Exposing or accepting fields a user shouldn't see or set | Output models and separate input models, `extra="forbid"` |
+| API4 Unrestricted resource consumption | No limits on request rate, size or cost | Pagination, batch limits, [rate limiting](/learn/backend/caching-and-rate-limiting) |
+| API5 Broken function level authorisation | Ordinary users reaching admin functions | Role dependencies such as `require_admin` |
+| API6 Unrestricted access to sensitive business flows | Automating a flow to the business's cost (ticket scalping, SMS pumping) | Per-target limits, bot checks, monitoring |
+| API7 Server-side request forgery | The server fetching a URL the user supplied, reaching internal systems | Allow-list destinations; never fetch arbitrary user URLs |
+| API8 Security misconfiguration | Debug modes, default keys, missing TLS, loose CORS | Settings without unsafe defaults, [deployment](/learn/backend/deployment) |
+| API9 Improper inventory management | Forgotten old versions and test endpoints still running | Versioning and retiring old APIs |
+| API10 Unsafe consumption of APIs | Trusting data from third-party APIs | Validate their responses like user input; timeouts |
+
+Use it as a review checklist: for each endpoint, go down the table and ask whether it applies.
 
 ## A security checklist
 
 - **HTTPS everywhere.** Tokens and passwords travel in headers and bodies; without TLS anyone on the network can read them. Hosting platforms provide HTTPS automatically.
 - **Secrets in environment variables**, never in code or git ([Configuration, logging and deployment](/learn/backend/deployment)).
-- **Short-lived access tokens** (minutes to an hour), with refresh tokens or re-login for longer sessions.
-- **Rate-limit** login and expensive endpoints (`429 Too Many Requests`), to slow down guessing and abuse.
+- **Check ownership on every record**, not just that the caller is logged in.
+- **Short-lived access tokens** (minutes), with rotating refresh tokens or re-login for longer sessions.
+- **Rate-limit** login and expensive endpoints (`429 Too Many Requests`), to slow down guessing and abuse ([Caching and rate limiting](/learn/backend/caching-and-rate-limiting)).
+- **Keep dependencies patched**: `pip-audit` (or GitHub's Dependabot) reports packages with known vulnerabilities.
 - **Validate all input** (Pydantic) and **return only what's needed** (response models).
 - **CORS**: browsers block web pages from calling APIs on other domains unless the API allows it. Allow only your own front-end's origin with FastAPI's `CORSMiddleware`, never `"*"` together with credentials.
 - **Log security events** (failed logins, permission denials), but never log passwords or tokens.
@@ -363,7 +555,9 @@ async def test_odds_protected():
 :::
 
 :::exercise auth-token Verify a signed token
-Tokens here have the form `"<payload>.<signature>"`, where `payload` is base64url-encoded JSON (no padding) and `signature` is the base64url-encoded (no padding) HMAC-SHA256 of the payload text with `SECRET`. Write `verify_token(token)` that returns the decoded claims dict if the signature is valid (compare with `hmac.compare_digest`) and `claims["exp"]` is in the future, and raises `ValueError` otherwise (including for malformed tokens). A `make_token` helper is provided.
+Tokens here have the form `"<payload>.<signature>"`, where `payload` is base64url-encoded JSON (no padding) and `signature` is the base64url-encoded (no padding) HMAC-SHA256 of the payload text with `SECRET`. Write `verify_token(token)` that returns the decoded claims dict if the signature is valid (compare with `hmac.compare_digest`) and `claims["exp"]` is in the future, and raises `ValueError` otherwise (including for malformed tokens, and tokens containing non-ASCII characters). A `make_token` helper is provided.
+
+`hmac.compare_digest` raises `TypeError`, not `ValueError`, when given strings with non-ASCII characters, so compare bytes (`.encode()` both sides).
 
 @@starter
 import base64
@@ -408,7 +602,7 @@ def verify_token(token):
         raise ValueError("malformed token")
     payload, signature = parts
     expected = b64url(hmac.new(SECRET, payload.encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(expected, signature):
+    if not hmac.compare_digest(expected.encode(), signature.encode()):     # bytes: str with non-ASCII raises TypeError
         raise ValueError("bad signature")
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     if claims["exp"] <= time.time():
@@ -439,6 +633,129 @@ def test_tampered_and_expired():
     assert raises(forged_payload + "." + good.split(".")[1])
     assert raises(make_token({"sub": "42", "exp": int(time.time()) - 1}))
     assert raises("not-a-token")
+
+def test_non_ascii_token():
+    """A token with non-ASCII characters is a ValueError, not a TypeError"""
+    good = make_token({"sub": "42", "exp": int(time.time()) + 600})
+    payload = good.split(".")[0]
+    try:
+        verify_token(payload + ".signé")
+    except ValueError:
+        return
+    except TypeError:
+        raise AssertionError("TypeError leaked out: compare bytes with hmac.compare_digest, not str")
+    raise AssertionError("a forged token with a non-ASCII signature was accepted")
+
+@@hint
+Split on `"."`, recompute the signature, compare `expected.encode()` with `signature.encode()` using `hmac.compare_digest`, then decode the payload and check `exp`.
+:::
+
+:::exercise auth-owner Only your own invoices
+An accounting app has customers and support staff. The starter provides `INVOICES` and a `current_user` dependency (it reads an `X-User-Id` header, standing in for a real token check) that returns `{"id": ..., "role": "customer" or "support"}`. Add two endpoints:
+
+- `GET /invoices/{invoice_id}`: a customer may read **their own** invoices; support staff may read any. Anything else, including an invoice that doesn't exist, is **404** with detail `"Invoice not found"`, so the API never confirms that someone else's invoice exists.
+- `DELETE /invoices/{invoice_id}`: only the owning customer may delete, and only while `status` is `"draft"`. Support staff get **403** (they may look, not delete); another customer gets **404**; a non-draft invoice gets **409**. Success is **204**.
+
+@@starter
+from fastapi import Depends, FastAPI, Header, HTTPException
+
+USERS = {1: {"id": 1, "role": "customer"}, 2: {"id": 2, "role": "customer"}, 9: {"id": 9, "role": "support"}}
+INVOICES = {
+    500: {"id": 500, "customer_id": 1, "total_pence": 12000, "status": "draft"},
+    501: {"id": 501, "customer_id": 1, "total_pence": 4500, "status": "sent"},
+    502: {"id": 502, "customer_id": 2, "total_pence": 9900, "status": "draft"},
+}
+
+async def current_user(x_user_id: int = Header()):
+    if x_user_id not in USERS:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return USERS[x_user_id]
+
+app = FastAPI()
+
+@app.get("/invoices/{invoice_id}")
+async def get_invoice(invoice_id: int, user: dict = Depends(current_user)):
+    return INVOICES[invoice_id]
+
+@@solution
+from fastapi import Depends, FastAPI, Header, HTTPException
+
+USERS = {1: {"id": 1, "role": "customer"}, 2: {"id": 2, "role": "customer"}, 9: {"id": 9, "role": "support"}}
+INVOICES = {
+    500: {"id": 500, "customer_id": 1, "total_pence": 12000, "status": "draft"},
+    501: {"id": 501, "customer_id": 1, "total_pence": 4500, "status": "sent"},
+    502: {"id": 502, "customer_id": 2, "total_pence": 9900, "status": "draft"},
+}
+
+async def current_user(x_user_id: int = Header()):
+    if x_user_id not in USERS:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return USERS[x_user_id]
+
+app = FastAPI()
+
+def visible_invoice(invoice_id, user):
+    invoice = INVOICES.get(invoice_id)
+    if invoice is None or (user["role"] != "support" and invoice["customer_id"] != user["id"]):
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return invoice
+
+@app.get("/invoices/{invoice_id}")
+async def get_invoice(invoice_id: int, user: dict = Depends(current_user)):
+    return visible_invoice(invoice_id, user)
+
+@app.delete("/invoices/{invoice_id}", status_code=204)
+async def delete_invoice(invoice_id: int, user: dict = Depends(current_user)):
+    invoice = visible_invoice(invoice_id, user)
+    if user["role"] != "customer":
+        raise HTTPException(status_code=403, detail="Support staff can't delete invoices")
+    if invoice["status"] != "draft":
+        raise HTTPException(status_code=409, detail="Only draft invoices can be deleted")
+    del INVOICES[invoice_id]
+
+@@tests
+import httpx
+
+ORIGINAL = {
+    500: {"id": 500, "customer_id": 1, "total_pence": 12000, "status": "draft"},
+    501: {"id": 501, "customer_id": 1, "total_pence": 4500, "status": "sent"},
+    502: {"id": 502, "customer_id": 2, "total_pence": 9900, "status": "draft"},
+}
+
+def _reset():
+    INVOICES.clear()
+    INVOICES.update({k: dict(v) for k, v in ORIGINAL.items()})
+
+async def _call(method, path, user):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        return await client.request(method, path, headers={"X-User-Id": str(user)})
+
+async def test_owner_and_support_can_read():
+    """Customers read their own invoices; support reads any"""
+    _reset()
+    assert (await _call("GET", "/invoices/500", 1)).json()["total_pence"] == 12000
+    assert (await _call("GET", "/invoices/502", 9)).status_code == 200
+
+async def test_other_customers_get_404():
+    """Another customer's invoice looks exactly like a missing one"""
+    _reset()
+    theirs = await _call("GET", "/invoices/502", 1)
+    missing = await _call("GET", "/invoices/999", 1)
+    assert theirs.status_code == 404, f"user 1 read user 2's invoice: {theirs.status_code}"
+    assert theirs.json() == missing.json() == {"detail": "Invoice not found"}
+
+async def test_delete_rules():
+    """Owner deletes a draft (204); sent invoices 409; support 403; other customers 404"""
+    _reset()
+    assert (await _call("DELETE", "/invoices/502", 1)).status_code == 404, "user 1 must not delete user 2's invoice"
+    assert (await _call("DELETE", "/invoices/500", 9)).status_code == 403, "support can read but not delete"
+    assert (await _call("DELETE", "/invoices/501", 1)).status_code == 409, "a sent invoice can't be deleted"
+    assert 500 in INVOICES and 501 in INVOICES and 502 in INVOICES, "a refused delete removed something"
+    assert (await _call("DELETE", "/invoices/500", 1)).status_code == 204
+    assert 500 not in INVOICES
+
+@@hint
+Write one helper that loads an invoice and raises the 404 unless the user is support staff or the owner, and use it in both endpoints. Then add the delete-only checks: role, then status.
 :::
 
 :::quiz auth-quiz Quick check
@@ -465,4 +782,23 @@ def test_tampered_and_expired():
 - [ ] It's faster
 - [ ] HTTP requires it
 > Account enumeration is a real attack.
+
+? The login returns the same message for both cases, but answers unknown emails in 1 ms and real ones in 60 ms. What's wrong, and what fixes it?
+- [ ] Nothing: the messages are identical
+- [x] Response times reveal which emails exist; run bcrypt against a dummy hash when the email is unknown
+- [ ] Add a random sleep to every response
+> Random delays only add noise that averaging removes. Doing the same work in both cases removes the signal.
+
+? A logged-in customer changes `/orders/1042` to `/orders/1043` in their browser and sees a stranger's order. What's missing?
+- [ ] Authentication
+- [x] Object-level authorisation: the query must be scoped to the current user's orders
+- [ ] Rate limiting
+- [ ] HTTPS
+> They are authenticated. The API never checked that order 1043 is theirs.
+
+? A refresh token that was already exchanged for a new one is presented again. What should the server do?
+- [ ] Accept it: it hasn't expired
+- [x] Treat it as theft: revoke every token in that login's chain and make the user sign in again
+- [ ] Return a new access token but not a new refresh token
+> The server can't tell the user from the thief, so it revokes both copies.
 :::

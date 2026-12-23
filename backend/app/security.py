@@ -24,12 +24,17 @@ def require_api_key(
     key: str | None = Security(api_key_header),
     settings: Settings = Depends(get_settings),
 ) -> str:
-    """Returns a short, non-secret client label for logging, or raises 401."""
+    """Returns a non-secret label for the caller's key, or raises 401.
+
+    The label is stored with each logged prediction and used to show callers only their own rows, so it
+    must tell keys apart: 16 hex characters (64 bits) of the hash make a clash between two keys
+    practically impossible, and reveal nothing useful about the key itself.
+    """
     if key:
         digest = hash_key(key)
         for valid in settings.api_key_hash_set:
             if hmac.compare_digest(digest, valid):
-                return f"key:{digest[:8]}"
+                return f"key:{digest[:16]}"
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or missing API key",

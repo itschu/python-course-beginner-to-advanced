@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import get_settings
+from app.config import DEV_KEY_HASH, get_settings
 from app.db import get_engine, init_db
 from app.ml import GoalModel
 from app.routers import meta, predictions
@@ -26,6 +26,8 @@ def create_app(model: GoalModel | None = None, create_tables: bool = True) -> Fa
         app.state.model = model or GoalModel.load(settings.model_file)
         if create_tables:
             init_db(get_engine())
+        if DEV_KEY_HASH in settings.api_key_hash_set:
+            logger.warning("API_KEY_HASHES accepts the published development key 'dev-key': replace it before deploying")
         logger.info("loaded model %s (trained through %s)", app.state.model.version, app.state.model.trained_through)
         yield
         logger.info("shutting down")
@@ -35,7 +37,7 @@ def create_app(model: GoalModel | None = None, create_tables: bool = True) -> Fa
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000"],      # your front end's origin; never "*" with credentials
+        allow_origins=settings.cors_origin_list,      # from CORS_ORIGINS; exact origins, never "*" with credentials
         allow_methods=["GET", "POST"],
         allow_headers=["X-API-Key", "Content-Type"],
     )

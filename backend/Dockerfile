@@ -1,6 +1,9 @@
 # Match Predictions API
 #   docker build -t match-api .
-#   docker run -p 8000:8000 match-api
+#   docker run -p 8000:8000 -e API_KEY_HASHES=<hash of your key> match-api
+# API_KEY_HASHES is required: without it the app refuses to start. Make a hash with
+#   python -m app.security <your-key>
+# The image holds no key hashes: .dockerignore keeps .env out of it.
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

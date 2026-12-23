@@ -4,6 +4,7 @@ uvicorn[standard]==0.38.*
 pydantic==2.12.*
 pydantic-settings==2.15.*
 sqlalchemy==2.0.*
+psycopg[binary]==3.3.*
 numpy==2.4.*
 pandas==3.0.*
 scipy==1.18.*
