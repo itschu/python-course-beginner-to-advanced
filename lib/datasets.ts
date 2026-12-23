@@ -272,4 +272,55 @@ export const datasets: Dataset[] = [
     columns: "ticket_id, created_at, channel, text, category, second_category, urgent",
     synthetic: true,
   },
+  /*
+   * Phase 6 datasets, made by scripts/generate_applied_datasets.py (seeded: reruns are byte-identical).
+   *
+   * retail_demand.csv: a small Yorkshire grocery chain, daily, 1 January 2023 to 31 December 2025 (35,551 rows)
+   *   date "YYYY-MM-DD"; store (York, Leeds, Hull, Selby; Selby opened 1 June 2024, so no rows before);
+   *   product (bread, milk, bananas, ice_cream, bbq_charcoal, soup, mince_pies, flowers, party_cake, phone_charger);
+   *   units_sold (sales, NOT demand: capped by stock); price_pence (list price rises 4.5% each 1 April; 20-30% off
+   *   on promotion); promo 0/1 (chain-wide, 7 days from a Monday, planned in advance); holiday 0/1 (England bank
+   *   holidays); stockout 0/1 (the shelf ran out, so sales understate demand); temp_c (the region's daily maximum).
+   *   No rows on Christmas Day (closed). mince_pies are only sold from 15 October to 31 December.
+   * What the generator built in (ground truth for lessons; don't state it to learners as fact):
+   *   weekly patterns (Saturday peak) by product type; trends (Leeds +5%/yr, York +3%, Hull -2%, bread -4% on top,
+   *   bananas +10%); ice cream and charcoal rise with temperature and in May-August, soup falls with it; a heatwave
+   *   9-14 July 2025; Christmas run-up (18-24 Dec, Christmas Eve x1.8) and quiet 26 Dec; flowers x5 on 14 Feb and
+   *   x4.5 on Mothering Sunday (19 Mar 2023, 10 Mar 2024, 30 Mar 2025); charcoal x2.2 on summer bank holidays;
+   *   promotion uplifts from x1.25 (milk) to x2.2 (charcoal), with a dip the week after for storable goods (soup,
+   *   charcoal, ice cream, chargers, mince pies); negative-binomial noise; stock ordered from base demand, so
+   *   stockouts are about four times as common on promotion days; a milk supply failure in every shop,
+   *   13-22 January 2025; Selby's sales build up over its first few months; party_cake and phone_charger are
+   *   intermittent (about 0.45 and 0.22 a day in a typical shop).
+   *
+   * matches_2025_26.csv: a fourth season (380 matches, 16 Aug 2025 to May 2026) of the league in matches.csv:
+   *   same teams, same columns, simulated by continuing the exact random stream of generate_datasets.py, so team
+   *   strengths carry on from 2024-25. poisson_predictions_2025_26.csv: the Phase 6 goal model's walk-forward
+   *   predictions for it, same columns and method as poisson_predictions.csv (refitted monthly on every earlier
+   *   match). THE UNTOUCHED TEST SEASON: only the Phase 6 project and the capstone may use these two files.
+   */
+  {
+    file: "retail_demand.csv",
+    title: "Grocery chain daily demand",
+    description:
+      "Three years (2023-2025) of daily sales for ten products in four shops of a small grocery chain, with prices, promotions, bank holidays, stockouts and the day's temperature. Trend, weekly and yearly seasonality, moving holidays, a shop that opens part-way through, a seasonal product and two slow sellers. For demand forecasting and prediction intervals.",
+    columns: "date, store, product, units_sold, price_pence, promo, holiday, stockout, temp_c",
+    synthetic: true,
+  },
+  {
+    file: "matches_2025_26.csv",
+    title: "Football league results and odds, 2025-26",
+    description:
+      "A fourth season of the league in matches.csv (380 matches), simulated with the same teams and model. Held back as an untouched test season for the Phase 6 project and the capstone.",
+    columns: "Season, Date, HomeTeam, AwayTeam, FTHG, FTAG, FTR, HS, AS, HST, AST, AvgH, AvgD, AvgA",
+    synthetic: true,
+  },
+  {
+    file: "poisson_predictions_2025_26.csv",
+    title: "Walk-forward goal-model predictions, 2025-26",
+    description:
+      "The Phase 6 goal model's home/draw/away probabilities and expected goals for the 2025-26 season, each predicted using only earlier matches. Same layout as poisson_predictions.csv.",
+    columns: "Season, Date, HomeTeam, AwayTeam, FTHG, FTAG, FTR, AvgH, AvgD, AvgA, LamH, LamA, pH, pD, pA",
+    synthetic: true,
+  },
 ];

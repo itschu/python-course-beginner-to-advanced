@@ -146,7 +146,7 @@ for rho in [0.0, -0.1]:
     print(f"rho={rho:+.1f}: P(0-0)={m[0, 0]:.3f}, P(1-1)={m[1, 1]:.3f}, P(draw)={np.trace(m):.3f}")
 ```
 
-$\rho$ is estimated by maximum likelihood: pick the value that makes the observed scorelines most probable. Our synthetic league was simulated *without* this effect, so you'll find $\rho \approx 0$ here. On real data you'd expect it to be clearly negative, and the correction improves draw probabilities.
+$\rho$ is estimated by maximum likelihood, as in [Maximum likelihood](/learn/math-for-ml/maximum-likelihood): pick the value that makes the observed scorelines most probable. (`PoissonRegressor` fits the attack and defence ratings the same way: it maximises the Poisson likelihood of the goals, with a penalty.) Our synthetic league was simulated *without* this effect, so you'll find $\rho \approx 0$ here. On real data you'd expect it to be clearly negative, and the correction improves draw probabilities.
 
 ## Walk-forward evaluation
 

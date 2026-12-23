@@ -1,6 +1,6 @@
 ---
 title: "Project: a value-betting backtester"
-summary: Build a complete, honest betting research pipeline, from margin-free market probabilities and value-bet selection to bankroll simulation, performance reports and a luck test, then run a pre-registered strategy on an untouched season.
+summary: Build a complete, honest betting research pipeline, from margin-free market probabilities and value-bet selection to bankroll simulation, performance reports and a luck test, then run a pre-registered strategy once on a season that no lesson has touched.
 minutes: 150
 kind: project
 ---
@@ -14,7 +14,11 @@ You'll build it in four tested pieces:
 3. **Bankroll simulation** with any staking rule.
 4. **Evaluation**: ROI, drawdown, and a Monte Carlo luck test.
 
-Then you'll run a strategy that's **fixed in advance**, sanity-check it on 2023-24, and test it once on 2024-25.
+Then you'll run a strategy that's **fixed in advance** on three seasons, and be honest about what each one can tell you:
+
+- **2023-24** was used to choose the strategy's blend weight, so a good result there is expected, not evidence.
+- **2024-25** has been scored again and again in this phase's lessons (a near-identical strategy was backtested on it in [Value betting and backtesting](/learn/applied-ml/value-betting-and-backtesting)). It's a useful check, but not a clean test.
+- **2025-26** is a fourth season of the same simulated league, in `data/matches_2025_26.csv`, with the goal model's walk-forward predictions in `data/poisson_predictions_2025_26.csv`. No lesson before this one uses it. It's the test, and you run it once.
 
 ## Step 1: Margin-free market probabilities
 
@@ -151,18 +155,18 @@ def test_max_odds():
 ## Step 3: Simulating the bankroll
 
 :::exercise proj-simulate Bankroll simulation
-Write `simulate(bets, stake_fn, bankroll=100.0)`. Go through `bets` in order. For each bet, compute `stake = stake_fn(P, Odds, current_bankroll)`, settle it (profit `stake * (Odds - 1)` if `Won`, otherwise `-stake`) and update the bankroll. Return a copy of `bets` with three new columns: `Stake`, `Profit` and `Bankroll` (after the bet).
+Up to ten matches are played on the same day, and you place all of a day's bets before any of them is settled. Write `simulate(bets, stake_fn, bankroll=100.0, max_daily=None)`. `bets` has columns `Date`, `P`, `Odds` and `Won`, sorted by date. Work through it **one day at a time**:
+
+1. For each of the day's bets, compute `stake = stake_fn(P, Odds, morning)`, where `morning` is the bankroll at the start of that day.
+2. If `max_daily` is given and the day's stakes add up to more than `max_daily * morning`, scale every stake that day by the same factor so they add up to exactly that.
+3. Settle the day's bets (profit `stake * (Odds - 1)` if `Won`, otherwise `-stake`) and update the bankroll.
+
+Return a copy of `bets` with three new columns: `Stake`, `Profit` and `Bankroll` (the bankroll after that bet's day has been settled, so the same for every bet on a day).
 
 @@starter
 import pandas as pd
 
-def simulate(bets, stake_fn, bankroll=100.0):
-    return bets.copy()
-
-@@solution
-import pandas as pd
-
-def simulate(bets, stake_fn, bankroll=100.0):
+def simulate(bets, stake_fn, bankroll=100.0, max_daily=None):
     stakes, profits, banks = [], [], []
     for p, odds, won in zip(bets["P"], bets["Odds"], bets["Won"]):
         stake = stake_fn(p, odds, bankroll)
@@ -173,25 +177,65 @@ def simulate(bets, stake_fn, bankroll=100.0):
         banks.append(bankroll)
     return bets.assign(Stake=stakes, Profit=profits, Bankroll=banks)
 
+@@solution
+import pandas as pd
+
+def simulate(bets, stake_fn, bankroll=100.0, max_daily=None):
+    stakes, profits, banks = [], [], []
+    for _, day in bets.groupby("Date", sort=True):
+        morning = bankroll
+        day_stakes = [stake_fn(p, odds, morning) for p, odds in zip(day["P"], day["Odds"])]
+        total = sum(day_stakes)
+        if max_daily is not None and total > max_daily * morning:
+            day_stakes = [stake * max_daily * morning / total for stake in day_stakes]
+        for stake, odds, won in zip(day_stakes, day["Odds"], day["Won"]):
+            profit = stake * (odds - 1) if won else -stake
+            bankroll += profit
+            stakes.append(stake)
+            profits.append(profit)
+        banks.extend([bankroll] * len(day))
+    return bets.assign(Stake=stakes, Profit=profits, Bankroll=banks)
+
 @@tests
 import numpy as np
 import pandas as pd
 
-bets = pd.DataFrame({"P": [0.5, 0.4, 0.6], "Odds": [2.2, 3.0, 1.9], "Won": [True, False, True]})
+def frame():
+    return pd.DataFrame({
+        "Date": pd.to_datetime(["2025-08-16", "2025-08-16", "2025-08-17"]),
+        "P": [0.5, 0.4, 0.6], "Odds": [2.2, 3.0, 1.9], "Won": [True, False, True],
+    })
 
 def test_flat():
     """Flat stakes of 10"""
+    bets = frame()
     out = simulate(bets, lambda p, o, b: 10.0)
     assert np.allclose(out["Profit"], [12.0, -10.0, 9.0])
-    assert np.allclose(out["Bankroll"], [112.0, 102.0, 111.0])
+    assert np.allclose(out["Bankroll"], [102.0, 102.0, 111.0])
     assert "Stake" not in bets.columns, "return a copy; don't modify the input"
 
-def test_bankroll_dependent():
-    """Stakes that depend on the current bankroll"""
-    out = simulate(bets, lambda p, o, b: 0.1 * b, bankroll=200.0)
-    # 20 at 2.2 wins 24 -> 224; 22.4 lost -> 201.6; 20.16 at 1.9 wins 18.144 -> 219.744
-    assert np.allclose(out["Stake"], [20.0, 22.4, 20.16])
-    assert np.isclose(out["Bankroll"].iloc[-1], 219.744)
+def test_stakes_use_the_mornings_bankroll():
+    """Both bets on the 16th are sized from the 200 held that morning"""
+    out = simulate(frame(), lambda p, o, b: 0.1 * b, bankroll=200.0)
+    # 16th: 20 and 20 staked; +24 and -20 -> 204. 17th: 20.4 staked at 1.9, wins 18.36 -> 222.36
+    assert np.allclose(out["Stake"], [20.0, 20.0, 20.4])
+    assert np.isclose(out["Bankroll"].iloc[-1], 222.36)
+
+def test_daily_cap():
+    """The day's stakes are scaled down together to the cap"""
+    out = simulate(frame(), lambda p, o, b: 0.3 * b, max_daily=0.4)
+    # 16th: 30 + 30 = 60 > 40, so both become 20; +24 - 20 -> 104. 17th: 31.2 <= 41.6, unchanged
+    assert np.allclose(out["Stake"], [20.0, 20.0, 31.2])
+    assert np.isclose(out["Bankroll"].iloc[1], 104.0)
+
+def test_rows_keep_their_index():
+    """Rows keep their order and index"""
+    bets = frame().set_index(pd.Index([10, 11, 12]))
+    out = simulate(bets, lambda p, o, b: 1.0)
+    assert list(out.index) == [10, 11, 12]
+
+@@hint
+Loop over `bets.groupby("Date", sort=True)`. Record the morning's bankroll before staking anything that day, and update the bankroll only as you settle.
 :::
 
 ## Step 4: Evaluating
@@ -273,14 +317,15 @@ The most important rule of backtesting: **decide the strategy before you see the
 
 - Probabilities: 0.4 × goal model + 0.6 × market, with the market's margin removed by the power method. (The weight was chosen in [Calibration and blending with the market](/learn/applied-ml/calibration-and-blending) by **log loss** on 2023-24, not by profit.)
 - Bet when EV is above 2% and the odds are at most 5.0.
-- Staking: compare flat 1-unit stakes with quarter Kelly capped at 5% of the bankroll.
-- 2023-24 is a sanity check, since it was used to choose the weight. **2024-25 is the test**, run once.
+- Staking: compare flat 1-unit stakes with quarter Kelly, capped at 5% of the bankroll per bet and 20% per day, with each day's bets sized from that morning's bankroll.
+- 2023-24 is where the weight was chosen; 2024-25 is a check on a season the earlier lessons have already used; **2025-26 is the test**, run once, and whatever it says is the result.
 
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
+from sklearn.metrics import log_loss
 
 LABELS = np.array(["H", "D", "A"])
 
@@ -302,13 +347,19 @@ def find_bets(df, probs, odds, min_ev=0.0, max_odds=None):
                          "P": probs[rows, j], "EV": best[rows], "Won": df["FTR"].to_numpy()[rows] == LABELS[j],
                          "row": rows, "col": j})
 
-def simulate(bets, stake_fn, bankroll=100.0):
+def simulate(bets, stake_fn, bankroll=100.0, max_daily=None):
     stakes, profits, banks = [], [], []
-    for p, odds, won in zip(bets["P"], bets["Odds"], bets["Won"]):
-        stake = stake_fn(p, odds, bankroll)
-        profit = stake * (odds - 1) if won else -stake
-        bankroll += profit
-        stakes.append(stake); profits.append(profit); banks.append(bankroll)
+    for _, day in bets.groupby("Date", sort=True):
+        morning = bankroll
+        day_stakes = [stake_fn(p, odds, morning) for p, odds in zip(day["P"], day["Odds"])]
+        total = sum(day_stakes)
+        if max_daily is not None and total > max_daily * morning:
+            day_stakes = [stake * max_daily * morning / total for stake in day_stakes]
+        for stake, odds, won in zip(day_stakes, day["Odds"], day["Won"]):
+            profit = stake * (odds - 1) if won else -stake
+            bankroll += profit
+            stakes.append(stake); profits.append(profit)
+        banks.extend([bankroll] * len(day))
     return bets.assign(Stake=stakes, Profit=profits, Bankroll=banks)
 
 def summarise(results, start=100.0):
@@ -323,27 +374,30 @@ def luck_test(odds, won, market_p, n_sims=10000, seed=0):
     return float(np.mean(((rng.random((n_sims, len(odds))) < market_p) * odds - 1).mean(axis=1) >= actual))
 
 strategies = {
-    "flat": lambda p, o, b: 1.0,
-    "quarter Kelly": lambda p, o, b: max(0.0, min(0.25 * (p * o - 1) / (o - 1), 0.05)) * b,
+    "flat": (lambda p, o, b: 1.0, None),
+    "quarter Kelly": (lambda p, o, b: max(0.0, min(0.25 * (p * o - 1) / (o - 1), 0.05)) * b, 0.20),
 }
+preds = pd.concat([pd.read_csv("data/poisson_predictions.csv", parse_dates=["Date"]),
+                   pd.read_csv("data/poisson_predictions_2025_26.csv", parse_dates=["Date"])], ignore_index=True)
+roles = {"2023-24": "weight chosen here", "2024-25": "used in earlier lessons", "2025-26": "TEST"}
 
-preds = pd.read_csv("data/poisson_predictions.csv", parse_dates=["Date"])
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
-for ax, season in zip(axes, ["2023-24", "2024-25"]):
-    df = preds[preds["Season"] == season].reset_index(drop=True)
+fig, axes = plt.subplots(1, 3, figsize=(11, 3.5), sharey=True)
+for ax, (season, role) in zip(axes, roles.items()):
+    df = preds[preds["Season"] == season].sort_values(["Date", "HomeTeam"]).reset_index(drop=True)
     odds = df[["AvgH", "AvgD", "AvgA"]].to_numpy()
     market = market_probs(odds, "power")
     probs = 0.4 * df[["pH", "pD", "pA"]].to_numpy() + 0.6 * market
     bets = find_bets(df, probs, odds, min_ev=0.02, max_odds=5.0)
     p_value = luck_test(bets["Odds"].to_numpy(), bets["Won"].to_numpy(), market[bets["row"], bets["col"]])
-    label = "sanity check" if season == "2023-24" else "TEST"
-    print(f"{season} ({label}): luck test p = {p_value:.3f}")
-    for name, stake_fn in strategies.items():
-        results = simulate(bets, stake_fn)
+    loss = {name: log_loss(df["FTR"], p[:, ::-1], labels=["A", "D", "H"])      # columns H, D, A reversed to A, D, H
+            for name, p in [("blend", probs), ("market", market)]}
+    print(f"{season} ({role}): luck test p = {p_value:.3f}; log loss blend {loss['blend']:.4f}, market {loss['market']:.4f}")
+    for name, (stake_fn, max_daily) in strategies.items():
+        results = simulate(bets, stake_fn, max_daily=max_daily)
         print(f"   {name:>13}: {summarise(results)}")
         ax.plot(results["Date"], results["Bankroll"], label=name)
     ax.axhline(100, color="grey", ls="--")
-    ax.set_title(f"{season} ({label})")
+    ax.set_title(f"{season} ({role})", fontsize=9)
     ax.tick_params(axis="x", rotation=45)
 axes[0].set_ylabel("bankroll")
 axes[0].legend()
@@ -355,11 +409,12 @@ plt.show()
 
 Write your own conclusions before reading these:
 
-- The strategy was **profitable in both seasons** with both staking plans: flat stakes returned about 6% on 2023-24 and 8% on the untouched 2024-25.
-- **Neither season is convincing on its own.** Each luck-test p-value is around 0.1: a bettor with no edge over the market would do this well about one time in ten.
-- **Consistency adds up.** Two seasons that both beat the null are stronger evidence than either alone (though 2023-24 helped choose the blend weight, so it isn't fully independent). The professional answer is "promising, needs more data", ideally on more leagues and seasons.
-- **Quarter Kelly** made a lower ROI than flat stakes (it bets more where the estimated edge is biggest, which isn't where the profit was). It ended with a similar bankroll but suffered roughly twice the drawdown.
-- Remember the data is synthetic and the bookmaker deliberately noisy. On a sharp real market, expect much less.
+- **On the two seasons it had already seen, the strategy looked promising.** Flat stakes returned about 6% on 2023-24 and 8% on 2024-25, and each luck-test p-value was around 0.1. That's the result an earlier version of this project reported as its test. But 2023-24 chose the weight, and 2024-25 had been analysed repeatedly in earlier lessons, so neither was a fair test.
+- **On the untouched season, it lost.** In 2025-26 flat stakes lost about 2% over 138 bets, quarter Kelly about 10%, and the luck test gives p ≈ 0.4: a bettor with no edge at all would do this well or better four times in ten. The blend's log loss was also slightly *worse* than the market's alone, so this season the goal model added nothing the market didn't already know.
+- **One season can't settle it either way.** The standard error of a 138-bet ROI is around 12 points, so the test is consistent with a small real edge and with none. What it does settle is the earlier claim: "promising on two seasons" was largely a product of looking at those seasons, and the fresh one didn't confirm it. That's what a held-out test is for, and why it only works once.
+- **Quarter Kelly did worse than flat stakes in every season**, with roughly twice the drawdown: it bets most where the estimated edge is biggest, and estimated edges are inflated (the winner's curse from [Value betting and backtesting](/learn/applied-ml/value-betting-and-backtesting)).
+- **What a professional does next**: not tweak the threshold until 2025-26 looks good (that would use up the test season too), but get more independent data (more leagues and seasons), measure closing line value, which is far less noisy than profit, and pre-register again.
+- Remember the data is synthetic and the bookmaker deliberately noisy. On a sharp real market, expect less, not more.
 
 ## Step 6: Taking it to real data
 

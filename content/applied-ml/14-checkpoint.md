@@ -1,11 +1,11 @@
 ---
 title: "Checkpoint: Applied ML"
-summary: Walk-forward evaluation, leakage, goal models, calibration, value betting, trading backtests and monitoring, in one test.
+summary: Walk-forward evaluation, leakage, demand forecasting, prediction intervals, goal models, calibration, value betting, trading backtests, causal inference and monitoring, in one test.
 minutes: 75
 kind: checkpoint
 ---
 
-**Passing standard:** all three exercises pass and you score at least 9/12 on the quiz.
+**Passing standard:** all five exercises pass and you score at least 13/17 on the quiz.
 
 :::quiz phase6-final Phase 6 quiz
 ? You build a feature "team's average goals this season" using every match of the season, including later ones. What's wrong?
@@ -68,11 +68,41 @@ kind: checkpoint
 - [ ] The Sharpe ratio should be above 2
 > Data snooping. Count your trials, and keep a final test period untouched.
 
-? The PSI of a key feature between the training period and last month is 0.4. What does that suggest?
+? The PSI of a key feature, comparing 20,000 training rows with 5,000 rows from last month in 10 bins, is 0.4. What does that suggest?
 - [x] A major distribution shift: check the data pipeline and consider retraining
 - [ ] The model is more accurate than before
-- [ ] Nothing, PSI only matters above 10
-> Rule of thumb: below 0.1 stable, 0.1–0.25 moderate, above 0.25 major.
+- [ ] Nothing: PSI is always noisy
+> With samples this large, noise alone gives a PSI of about 0.002, so 0.4 is a real shift. With 100 rows a side it would be far less clear.
+
+? A demand forecast is made every Sunday for the next seven days. Which feature would leak?
+- [ ] Sales on the same weekday a week earlier
+- [x] Sales on the day before each forecast day
+- [ ] Whether a promotion is planned
+> For next Saturday, "the day before" is next Friday, unknown on Sunday. Lags must be at least the horizon.
+
+? Why is MAPE a poor metric for a product that sells nothing on most days?
+- [x] It divides by the actual value, which is zero or tiny on most days
+- [ ] It ignores large errors
+- [ ] It can't be computed for weekly data
+> Use WAPE or MASE, and for slow sellers judge the rate and the distribution of demand.
+
+? A split conformal interval covers 90% of all test cases but only 78% of the most urgent patients. What explains it?
+- [x] The guarantee is marginal: 90% on average over everyone, not within each group
+- [ ] The calibration set was too large
+- [ ] Conformal prediction doesn't work for regression
+> Use adaptive intervals (conformalised quantile regression) or calibrate per group, and always check coverage by group.
+
+? A shop pays £3 for a cake it sells at £8, and unsold cakes are thrown away. Which quantile of daily demand should it stock?
+- [ ] The median
+- [x] About the 62nd percentile
+- [ ] The 95th percentile
+> The critical ratio is (8 − 3) / 8 = 0.625: a missed sale costs £5, an unsold cake £3.
+
+? Customers who received a "we miss you" email spent more the next month than those who didn't. The emails went to customers who had recently browsed. What's the problem?
+- [x] Recent browsing makes both the email and spending more likely, so the comparison is confounded
+- [ ] Nothing, if the difference is significant
+- [ ] Emails can't affect spending
+> Adjust for the confounder (or weight by the propensity to be emailed), or better, randomise who gets the email.
 
 ? Which is the fastest way to notice that a pipeline bug has broken a live betting model?
 - [x] Monitoring its predictions (for example, disagreement with the market) as they're made
@@ -259,6 +289,113 @@ def test_several_bets():
     assert math.isclose(clv[2], 5.50 * (implied[2] / implied.sum()) - 1)
 :::
 
+:::exercise cp6-forecast-check Score a forecast honestly
+Write `rolling_seasonal_naive_mase(y, first_origin, n_origins, horizon=7, period=7)`. `y` is a pandas Series of daily sales with a complete daily `DatetimeIndex`. For each origin `first_origin + i * horizon` days (`i = 0 … n_origins - 1`):
+
+1. Take the history up to and including the origin, and forecast the next `horizon` days with seasonal naive: day `h` (0-based) gets the value `period` days before it, repeating the last `period` days of history.
+2. Record the absolute errors against the actual values for those days.
+
+Return the MASE: the mean of all recorded absolute errors, divided by the mean of `abs(y[t] - y[t - period])` over the history **up to and including the first origin**.
+
+@@starter
+import numpy as np
+import pandas as pd
+
+def rolling_seasonal_naive_mase(y, first_origin, n_origins, horizon=7, period=7):
+    return 1.0
+
+@@solution
+import numpy as np
+import pandas as pd
+
+def rolling_seasonal_naive_mase(y, first_origin, n_origins, horizon=7, period=7):
+    first_origin = pd.Timestamp(first_origin)
+    errors = []
+    for i in range(n_origins):
+        origin = first_origin + pd.Timedelta(days=i * horizon)
+        history = y[:origin].to_numpy(dtype=float)
+        actual = y[origin + pd.Timedelta(days=1): origin + pd.Timedelta(days=horizon)].to_numpy(dtype=float)
+        last = history[-period:]
+        forecast = np.array([last[h % period] for h in range(len(actual))])
+        errors.extend(np.abs(actual - forecast))
+    train = y[:first_origin].to_numpy(dtype=float)
+    scale = np.mean(np.abs(train[period:] - train[:-period]))
+    return float(np.mean(errors) / scale)
+
+@@tests
+import math
+import numpy as np
+import pandas as pd
+
+def test_hand_example():
+    """A weekly pattern with two steps up, worked by hand"""
+    idx = pd.date_range("2025-01-01", periods=70, freq="D")
+    values = np.tile([10, 12, 11, 13, 20, 30, 15], 10).astype(float)
+    values[20:] += 7                    # a step before the first origin: sets the scale
+    values[38:] += 5                    # a step after it: causes the forecast errors
+    y = pd.Series(values, index=idx)
+    # first origin is day 34 (4 February). Scale: 7 of the 28 week-on-week changes up to day 34 are 7 -> 49 / 28.
+    # Origin day 34 misses days 38-41 by 5; origin day 41 misses days 42-44 by 5; origin day 48 is exact.
+    mase = rolling_seasonal_naive_mase(y, "2025-02-04", 3)
+    assert math.isclose(mase, (35 / 21) / (49 / 28)), mase
+
+def test_retail_series():
+    """Matches a reference calculation on real-looking data"""
+    sales = pd.read_csv("data/retail_demand.csv", parse_dates=["date"])
+    y = sales[(sales["store"] == "Leeds") & (sales["product"] == "milk")].set_index("date")["units_sold"]["2025-01-01":"2025-12-24"].asfreq("D")
+    mase = rolling_seasonal_naive_mase(y, "2025-09-07", 12)
+    errs = []
+    for i in range(12):
+        o = pd.Timestamp("2025-09-07") + pd.Timedelta(days=7 * i)
+        f = y[:o].to_numpy()[-7:]
+        a = y[o + pd.Timedelta(days=1): o + pd.Timedelta(days=7)].to_numpy()
+        errs.extend(np.abs(a - f))
+    tr = y[:"2025-09-07"].to_numpy()
+    assert math.isclose(mase, np.mean(errs) / np.mean(np.abs(tr[7:] - tr[:-7])))
+    assert 0.5 < mase < 2
+
+@@hint
+Slice the history with `y[:origin]` (inclusive) and the future with `y[origin + 1 day : origin + horizon days]`.
+:::
+
+:::exercise cp6-order How much to order
+A bakery forecasts tomorrow's demand for one loaf and keeps the forecast errors (`actual - forecast`) from recent days. Write `order_quantity(forecast, past_errors, price, cost)`: unsold loaves are worth nothing, so the best order is the forecast plus the `q` quantile of past errors (`np.quantile`, default method), where `q = (price - cost) / price` is the critical ratio. Round **up** to a whole loaf and never return less than 0. Return an int.
+
+@@starter
+import numpy as np
+
+def order_quantity(forecast, past_errors, price, cost):
+    return int(round(forecast))
+
+@@solution
+import numpy as np
+
+def order_quantity(forecast, past_errors, price, cost):
+    q = (price - cost) / price
+    return max(0, int(np.ceil(forecast + np.quantile(past_errors, q))))
+
+@@tests
+import numpy as np
+
+def test_high_margin_orders_above_forecast():
+    """A high margin means stocking above the forecast"""
+    errors = np.arange(-10, 11)                         # median 0
+    assert order_quantity(40.0, errors, price=150, cost=30) == 40 + 6      # q = 0.8 -> 6
+
+def test_low_margin_orders_below_forecast():
+    """A thin margin means stocking below the forecast"""
+    errors = np.arange(-10, 11)
+    assert order_quantity(40.0, errors, price=100, cost=80) == 40 - 6      # q = 0.2 -> -6
+
+def test_rounds_up_and_floors_at_zero():
+    """Whole loaves, never negative"""
+    assert order_quantity(3.2, [0.0, 0.0, 0.5], price=100, cost=50) == 4
+    assert order_quantity(1.0, [-5.0, -4.0, -3.0], price=100, cost=90) == 0
+
+@@hint
+`q = (price - cost) / price`, then `np.ceil(forecast + np.quantile(past_errors, q))`, then `max(0, ...)`.
+:::
+
 ## Phase 6 complete
 
-You can now build models on time-ordered data without fooling yourself: walk-forward validation, leak-free features, goal models, calibration, blending with the market, staking, backtests with costs, luck tests and monitoring. These are the skills that separate a model that works in a notebook from one that works with real money. Phase 7 moves to deep learning: neural networks from scratch, then PyTorch.
+You can now build models on time-ordered data without fooling yourself: walk-forward validation, leak-free features, demand forecasts for many series, prediction intervals that hold their coverage, goal models, calibration, blending with the market, staking, backtests with costs, luck tests, causal estimates of what a decision changed, and monitoring that copes with late labels. These are the skills that separate a model that works in a notebook from one that works with real money. Phase 7 moves to deep learning: neural networks from scratch, then PyTorch.

@@ -42,7 +42,7 @@ Blending with the market makes the selection cautious. The market's fair probabi
 
 ## A backtest engine
 
-A **backtest** replays history in date order: at each match, decide using only what you knew then, settle the bet, update the bankroll. Keeping the staking rule as a separate function lets you swap strategies without touching the engine:
+A **backtest** replays history in date order, deciding at each step using only what you knew then. One detail matters as soon as stakes depend on the bankroll: up to ten matches are played on the same day, so on a Saturday morning you have to size all of that day's bets from the bankroll you have *before* any of them is settled. A loop that settles each match before staking the next uses results that weren't yet known. The engine below works a day at a time: it sizes the day's bets from the morning's bankroll, settles them together, and only then updates the bankroll. Keeping the staking rule as a separate function lets you swap strategies without touching the engine:
 
 ```python
 import matplotlib.pyplot as plt
@@ -55,23 +55,33 @@ odds = preds[["AvgH", "AvgD", "AvgA"]].to_numpy()
 implied = 1 / odds
 probs = 0.4 * preds[["pH", "pD", "pA"]].to_numpy() + 0.6 * implied / implied.sum(axis=1, keepdims=True)
 
-def backtest(df, probs, odds, stake_fn, threshold=0.0, bankroll=100.0):
-    """Bet on the best-EV outcome of each match, in date order. Returns one row per bet."""
+def backtest(df, probs, odds, stake_fn, threshold=0.0, bankroll=100.0, max_daily=None):
+    """Bet on the best-EV outcome of each match. Each day's stakes are sized from that morning's
+    bankroll (scaled down if they'd exceed max_daily of it), then settled together.
+    Returns one row per bet; Bankroll is the bankroll after that bet's day."""
     labels = np.array(["H", "D", "A"])
     rows = []
-    for i in range(len(df)):
-        ev = probs[i] * odds[i] - 1
-        j = int(ev.argmax())
-        if ev[j] <= threshold:
-            continue
-        stake = stake_fn(probs[i, j], odds[i, j], bankroll)
-        if stake <= 0:
-            continue
-        won = df["FTR"].iat[i] == labels[j]
-        profit = stake * (odds[i, j] - 1) if won else -stake
-        bankroll += profit
-        rows.append({"Date": df["Date"].iat[i], "Pick": labels[j], "Odds": odds[i, j],
-                     "Stake": stake, "Won": won, "Profit": profit, "Bankroll": bankroll})
+    for date, positions in sorted(df.groupby("Date").indices.items()):
+        morning, day = bankroll, []
+        for i in positions:
+            ev = probs[i] * odds[i] - 1
+            j = int(ev.argmax())
+            if ev[j] <= threshold:
+                continue
+            stake = stake_fn(probs[i, j], odds[i, j], morning)      # sized from the morning's bankroll
+            if stake > 0:
+                day.append((i, j, stake))
+        total = sum(stake for _, _, stake in day)
+        scale = min(1.0, max_daily * morning / total) if (max_daily is not None and total > 0) else 1.0
+        for i, j, stake in day:                                     # settle the day's bets together
+            stake *= scale
+            won = df["FTR"].iat[i] == labels[j]
+            profit = stake * (odds[i, j] - 1) if won else -stake
+            bankroll += profit
+            rows.append({"Date": date, "Pick": labels[j], "Odds": odds[i, j],
+                         "Stake": stake, "Won": won, "Profit": profit})
+        for row in rows[len(rows) - len(day):]:
+            row["Bankroll"] = bankroll
     return pd.DataFrame(rows)
 
 def summary(bets, start=100.0):
@@ -142,9 +152,9 @@ Read the table carefully:
 - Double Kelly makes **less** than quarter Kelly and loses money in about half the runs. Overbetting destroys the edge.
 - If you overestimate your probability by just 3 points, full Kelly loses money in most runs, while quarter Kelly still grows.
 
-Your probabilities are always estimates, which is why professionals use **fractional Kelly** (a quarter or a half) and **cap** each stake (say at 5% of the bankroll).
+Your probabilities are always estimates, which is why professionals use **fractional Kelly** (a quarter or a half) and **cap** each stake (say at 5% of the bankroll), as well as the total at risk at any one time.
 
-Now the real backtest with Kelly staking. This cell repeats the engine (recording each bet's EV this time) so it runs on its own:
+Now the real backtest with Kelly staking. This cell repeats the engine (recording each bet's EV and the morning's bankroll this time) so it runs on its own. It also runs full Kelly two other ways: settling each bet before sizing the next, which is the mistake the daily engine avoids, and with the day's total stake capped at 20% of the morning's bankroll:
 
 ```python
 import numpy as np
@@ -156,21 +166,31 @@ odds = preds[["AvgH", "AvgD", "AvgA"]].to_numpy()
 implied = 1 / odds
 probs = 0.4 * preds[["pH", "pD", "pA"]].to_numpy() + 0.6 * implied / implied.sum(axis=1, keepdims=True)
 
-def backtest(df, probs, odds, stake_fn, threshold=0.0, bankroll=100.0):
+def backtest(df, probs, odds, stake_fn, threshold=0.0, bankroll=100.0, max_daily=None, per_day=True):
+    """As before. per_day=False settles each bet before sizing the next (the mistake)."""
     labels = np.array(["H", "D", "A"])
     rows = []
-    for i in range(len(df)):
-        ev = probs[i] * odds[i] - 1
-        j = int(ev.argmax())
-        if ev[j] <= threshold:
-            continue
-        stake = stake_fn(probs[i, j], odds[i, j], bankroll)
-        if stake <= 0:
-            continue
-        won = df["FTR"].iat[i] == labels[j]
-        profit = stake * (odds[i, j] - 1) if won else -stake
-        bankroll += profit
-        rows.append({"EV": ev[j], "Stake": stake, "Won": won, "Profit": profit, "Bankroll": bankroll})
+    groups = sorted(df.groupby("Date").indices.items()) if per_day else [(d, [i]) for i, d in enumerate(df["Date"])]
+    for date, positions in groups:
+        morning, day = bankroll, []
+        for i in positions:
+            ev = probs[i] * odds[i] - 1
+            j = int(ev.argmax())
+            if ev[j] <= threshold:
+                continue
+            stake = stake_fn(probs[i, j], odds[i, j], morning)
+            if stake > 0:
+                day.append((i, j, ev[j], stake))
+        total = sum(d[3] for d in day)
+        scale = min(1.0, max_daily * morning / total) if (max_daily is not None and total > 0) else 1.0
+        for i, j, ev_j, stake in day:
+            stake *= scale
+            won = df["FTR"].iat[i] == labels[j]
+            profit = stake * (odds[i, j] - 1) if won else -stake
+            bankroll += profit
+            rows.append({"Date": date, "EV": ev_j, "Stake": stake, "Won": won, "Profit": profit, "Morning": morning})
+        for row in rows[len(rows) - len(day):]:
+            row["Bankroll"] = bankroll
     return pd.DataFrame(rows)
 
 def kelly_staker(fraction, cap=0.05):
@@ -179,12 +199,18 @@ def kelly_staker(fraction, cap=0.05):
         return max(0.0, min(fraction * f, cap)) * bankroll
     return stake
 
+def report(name, bets):
+    curve = np.concatenate([[100], bets.groupby("Date")["Bankroll"].last()])
+    dd = (1 - curve / np.maximum.accumulate(curve)).max()
+    day_share = (bets.groupby("Date")["Stake"].sum() / bets.groupby("Date")["Morning"].first()).max()
+    print(f"{name:>32}: final {curve[-1]:6.1f}, ROI {bets['Profit'].sum() / bets['Stake'].sum():+.3f}, "
+          f"max drawdown {dd:.2f}, most staked in a day {day_share:.0%}")
+
 for name, staker in [("flat 1 unit", lambda p, o, b: 1.0), ("full Kelly", kelly_staker(1.0, cap=1.0)),
                      ("half Kelly", kelly_staker(0.5, cap=1.0)), ("quarter Kelly", kelly_staker(0.25))]:
-    bets = backtest(preds, probs, odds, staker)
-    curve = np.concatenate([[100], bets["Bankroll"]])
-    dd = (1 - curve / np.maximum.accumulate(curve)).max()
-    print(f"{name:>14}: final bankroll {curve[-1]:6.1f}, ROI {bets['Profit'].sum() / bets['Stake'].sum():+.3f}, max drawdown {dd:.2f}")
+    report(name, backtest(preds, probs, odds, staker))
+report("full Kelly, settled one by one", backtest(preds, probs, odds, kelly_staker(1.0, cap=1.0), per_day=False))
+report("full Kelly, at most 20% a day", backtest(preds, probs, odds, kelly_staker(1.0, cap=1.0), max_daily=0.2))
 
 flat = backtest(preds, probs, odds, lambda p, o, b: 1.0)
 flat["edge"] = pd.cut(flat["EV"], [0, 0.03, 0.06, 0.1, 1])
@@ -192,6 +218,11 @@ print(flat.groupby("edge", observed=True)["Profit"].agg(bets="size", ROI="mean")
 ```
 
 The same bets that made 11% with flat stakes **lost money** with full Kelly. The table shows why: in 2024-25 the 57 bets with the biggest estimated edge (over 10%) lost about 21% of their stakes, while the smaller-edge bets made money. In 2023-24 that same group was profitable, so much of this is luck. But it isn't only luck: the bets where your model disagrees most with the market are disproportionately the ones where **your model** is wrong. Estimated edges are systematically too big, a version of the winner's curse. Kelly puts its largest stakes exactly there.
+
+Two more lessons from the last rows of the first table:
+
+- **Settling bets one by one flatters full Kelly** (84.0 instead of 80.8 here). The error is small in this case, but it's a lookahead bug: the stake on the day's tenth match used the results of the first nine. With stakes that depend on the bankroll, always size a day's bets from that morning's bankroll.
+- **Same-day bets are all at risk at once.** Full Kelly staked up to 43% of the bankroll on a single day, because each bet's Kelly fraction was computed as if it were the only one. Capping the day's total at 20% kept far more of the bankroll in this season. Professionals cap both the stake per bet and the total exposure per day (or per event), and there are versions of Kelly for simultaneous bets that do this properly.
 
 ## Profit or luck?
 
@@ -259,9 +290,9 @@ If you consistently get better odds than the margin-free closing price, you're v
 A backtest is the best case. Live betting adds:
 
 - **Price availability**: average odds aren't always available. Use the price you could actually have taken, at the time you would have bet.
-- **Limits and restrictions**: bookmakers limit or close accounts that win. Betting exchanges such as Betfair don't, but charge commission on winnings, which comes straight off your ROI.
+- **Limits and charges**: bookmakers limit or close accounts that win. Betting exchanges such as Betfair match you with other bettors instead, and charge commission on your net winnings in each market, which comes straight off your ROI. Betfair also charges its most profitable customers an extra **Expert Fee** (it replaced the older Premium Charge in January 2025), so the more successful you are, the higher your costs. The rates and thresholds change: read the exchange's own charges page and build its current terms into your backtest before trusting a profit.
 - **Timing**: predictions made the night before use older prices and less team news than the closing line.
-- **Multiple testing**: if you try 50 thresholds, models and staking plans, the best backtest is inflated by selection. Decide the rules on one season and test them once on another.
+- **Multiple testing**: if you try 50 thresholds, models and staking plans, the best backtest is inflated by selection. Decide the rules on one season and test them once on another. (This lesson and the last few have all scored 2024-25, so it's no longer a clean test season for this course. The project at the end of this phase keeps a season, 2025-26, that no lesson has touched.)
 
 ## Practice
 

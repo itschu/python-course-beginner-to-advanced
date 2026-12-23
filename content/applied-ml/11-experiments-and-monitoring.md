@@ -1,6 +1,6 @@
 ---
 title: Experiment tracking, saving models and monitoring
-summary: Make results reproducible with seeds, versions and data fingerprints, log every experiment, save models with their metadata and a model card, and monitor a live model for drift and silent failures.
+summary: Make results reproducible with seeds, versions and data fingerprints, log every experiment, save and register models with their metadata and a model card, roll out new models safely, and monitor live models with schema checks, skew tests, drift tests that account for sample size, and labels that arrive late.
 minutes: 55
 kind: lesson
 ---
@@ -182,7 +182,7 @@ $$
 \text{PSI} = \sum_{\text{bins}} (a_i - e_i) \ln\frac{a_i}{e_i}
 $$
 
-where $e_i$ and $a_i$ are the reference and current shares. A common rule of thumb: below 0.1 is stable, 0.1 to 0.25 is worth a look, above 0.25 is a major shift.
+where $e_i$ and $a_i$ are the reference and current shares. A common rule of thumb: below 0.1 is stable, 0.1 to 0.25 is worth a look, above 0.25 is a major shift. That rule assumes large samples; the next section shows what happens with small ones.
 
 ```python
 import numpy as np
@@ -209,6 +209,54 @@ print(f"FX 20-day volatility: PSI 2021 -> 2022 = {psi(vol['2021'], vol['2022']):
 ```
 
 The football features are stable between seasons (all below 0.1). The FX volatility feature shifted massively from a calm year to a wild one, so a model trained on 2021 would be operating outside its experience in 2022.
+
+### How big is PSI when nothing has changed?
+
+PSI is computed from samples, so it's never exactly zero, even when the two periods come from the same distribution. Each bin's share is estimated with noise, and PSI adds up the noise from every bin. With $B$ bins, $n_{\text{ref}}$ reference rows and $n_{\text{cur}}$ current rows, its expected value under **no drift at all** is roughly
+
+$$
+E[\text{PSI}] \approx (B - 1)\left(\frac{1}{n_{\text{ref}}} + \frac{1}{n_{\text{cur}}}\right)
+$$
+
+With 10 bins and 100 rows on each side, that's 0.18: the "worth a look" zone, from noise alone. A simulation shows how often the rule of thumb raises a false alarm:
+
+```python
+import numpy as np
+
+def psi(expected, actual, n_bins=10):
+    expected, actual = np.asarray(expected, dtype=float), np.asarray(actual, dtype=float)
+    edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1)[1:-1])
+    e = np.bincount(np.searchsorted(edges, expected, side="right"), minlength=n_bins) / len(expected)
+    a = np.bincount(np.searchsorted(edges, actual, side="right"), minlength=n_bins) / len(actual)
+    e, a = np.clip(e, 1e-6, None), np.clip(a, 1e-6, None)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+rng = np.random.default_rng(0)
+print(" rows each  bins  mean PSI  formula  share > 0.1  share > 0.25   (no drift: both samples from one distribution)")
+for n in [100, 380, 2000]:
+    for bins in [10, 5]:
+        values = np.array([psi(rng.normal(size=n), rng.normal(size=n), bins) for _ in range(1000)])
+        print(f"{n:>10} {bins:>5} {values.mean():>9.3f} {(bins - 1) * 2 / n:>8.3f} {np.mean(values > 0.1):>12.0%} {np.mean(values > 0.25):>13.0%}")
+
+def psi_threshold(reference, n_current, n_bins=10, n_sims=500, quantile=0.99, seed=0):
+    """PSI that two samples drawn from the reference itself exceed only 1% of the time."""
+    rng = np.random.default_rng(seed)
+    reference = np.asarray(reference, dtype=float)
+    sims = [psi(rng.choice(reference, len(reference)), rng.choice(reference, n_current), n_bins) for _ in range(n_sims)]
+    return float(np.quantile(sims, quantile))
+
+reference = rng.gamma(2.0, 30.0, 100)                 # e.g. 100 transaction amounts last month
+print(f"\nalert threshold for 100 reference rows and 100 new rows: {psi_threshold(reference, 100):.2f}")
+print(f"alert threshold for 100 reference rows and 1,000 new rows: {psi_threshold(reference, 1000):.2f}")
+```
+
+With 100 rows a side and 10 bins, 84% of checks exceed 0.1 and about a fifth exceed 0.25, with no drift at all, and the formula predicts the average well. With 2,000 rows a side the rule of thumb works. Three fixes, which you can combine:
+
+- **Bigger windows**: compare a month with the training period, not one day with the previous day.
+- **Fewer bins** when samples are small: 5 bins halve the noise of 10.
+- **A threshold from resampling**: draw pairs of samples of the right sizes from the reference itself, compute PSI for each, and alert only above, say, the 99th percentile, as `psi_threshold` does. That threshold accounts for the sample sizes and bins automatically.
+
+The football check above compared 380 matches with 380, where noise alone gives a PSI of about 0.05, so "below 0.1" was meaningful there. Always ask how big a drift statistic would be with no drift before you read it.
 
 ### Predictions and outcomes
 
@@ -263,6 +311,165 @@ The healthy model never trips either alarm. For the broken one:
 - The **outcome monitor** needs more than 50 matches (over five rounds) to be sure, because football results are so noisy. A shorter window or lower threshold would catch it sooner, but would also raise false alarms on the healthy model. Try it.
 
 Comparing against a benchmark on the same matches (here, the market) also helps: a run of upsets raises everyone's log loss, but not the gap.
+
+### Labels that arrive late
+
+For fraud, credit and churn models, the outcome isn't known for weeks or months. A card payment is confirmed as fraud only when the cardholder disputes it, and a chargeback can take weeks to arrive. If you compute precision on last week's alerts today, most of last week's frauds haven't been reported yet: real frauds look like false alarms, and the model appears to be collapsing when it's fine. The opposite trap is worse: a real problem can hide in the immature weeks.
+
+This simulation follows a card issuer's fraud model over 26 weeks. From week 19 a new fraud pattern appears that the model scores low (real degradation). Chargebacks arrive on average about 25 days after the payment.
+
+```python
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(4)
+rows = []
+for week in range(26):
+    n = 10000
+    fraud = rng.random(n) < 0.01
+    new_pattern = fraud & (week >= 19) & (rng.random(n) < 0.5)            # half of new frauds look normal
+    score = np.where(fraud & ~new_pattern, rng.beta(6, 2, n), rng.beta(2, 6, n))
+    day = week * 7 + rng.integers(0, 7, n)
+    reported_on = day + rng.gamma(2.0, 12.5, n)                           # chargeback delay, mean 25 days
+    rows.append(pd.DataFrame({"week": week, "fraud": fraud, "flagged": score > 0.7, "reported_on": reported_on}))
+log = pd.concat(rows, ignore_index=True)
+today = 26 * 7
+log["known_fraud"] = log["fraud"] & (log["reported_on"] <= today)
+
+def weekly(g):
+    flagged = g[g["flagged"]]
+    return pd.Series({
+        "frauds reported": g["known_fraud"].sum() / g["fraud"].sum(),
+        "precision, as seen today": flagged["known_fraud"].mean(),
+        "precision, true": flagged["fraud"].mean(),
+        "recall, as seen today": g.loc[g["known_fraud"], "flagged"].mean(),
+        "recall, true": g.loc[g["fraud"], "flagged"].mean(),
+        "alerts": g["flagged"].sum(),
+    })
+
+table = log.groupby("week")[list(log.columns)].apply(weekly)
+print(table.iloc[12:].round(2).to_string())
+```
+
+Three things stand out:
+
+- **Recent weeks look catastrophic, mostly because they're immature.** Precision "as seen today" falls to 0.02 in the latest week, but only 3% of that week's frauds have been reported so far; its true precision is about 0.5. Judged naively, every model would look broken in its most recent weeks.
+- **The real problem started in week 19.** True recall halved, from about 0.65 to about 0.3, as the new pattern slipped through. The matured weeks 19 to 21 show it clearly now, about five weeks after it began.
+- **One signal reacted at once.** The number of alerts fell from about 110 a week to about 65 in week 19 itself, because the new frauds scored low. Alert volume needs no labels at all.
+
+Ways to cope:
+
+- **Evaluate matured cohorts only.** Measure performance on weeks old enough for, say, 90% of labels to have arrived (here about two months), and accept the lag. Estimate the maturity curve (share of eventual frauds reported after each number of days) from older data.
+- **Monitor what you can see now**: the alert rate, the score distribution, input drift and the share of transactions from new merchants or devices. They react immediately, though they can't prove the model is wrong.
+- **Use faster partial labels**: customers who reply "not me" to a text message, or analysts' verdicts on reviewed alerts. They're biased (only reviewed cases get them), but early.
+
+### Schema checks: catch broken inputs before scoring
+
+Many production failures are boring: a column renamed upstream, amounts switched from pence to pounds, a new category nobody told you about, a feed that started sending blanks. A model will score all of these without complaint. A **schema check** (a data contract) runs before every batch is scored and refuses data that breaks the rules:
+
+```python
+import pandas as pd
+
+SCHEMA = {
+    "amount_pence": {"dtype": "int", "min": 1, "max": 5_000_000},
+    "merchant_category": {"dtype": "object", "allowed": {"groceries", "travel", "electronics", "restaurants", "online"}},
+    "txns_last_24h": {"dtype": "int", "min": 0, "max": 500},
+}
+
+def check_batch(df, schema, max_null_share=0.01):
+    problems = []
+    for col, rule in schema.items():
+        if col not in df:
+            problems.append(f"{col}: missing")
+            continue
+        values = df[col]
+        if values.isna().mean() > max_null_share:
+            problems.append(f"{col}: {values.isna().mean():.0%} missing")
+        values = values.dropna()
+        if rule["dtype"] == "int" and not pd.api.types.is_integer_dtype(values):
+            problems.append(f"{col}: expected integers, got {values.dtype}")
+        if "min" in rule and (values < rule["min"]).any():
+            problems.append(f"{col}: {(values < rule['min']).sum()} values below {rule['min']}")
+        if "max" in rule and (values > rule["max"]).any():
+            problems.append(f"{col}: {(values > rule['max']).sum()} values above {rule['max']}")
+        if "allowed" in rule and not set(values).issubset(rule["allowed"]):
+            problems.append(f"{col}: unexpected values {sorted(set(values) - rule['allowed'])}")
+    return problems
+
+good = pd.DataFrame({"amount_pence": [1299, 45000, 860], "merchant_category": ["groceries", "travel", "online"],
+                     "txns_last_24h": [2, 0, 5]})
+bad = pd.DataFrame({"amount_pence": [12.99, 450.0, 8.6], "merchant_category": ["groceries", "Travel", "online"],
+                    "txns_last_24h": [2, None, 5]})
+print("good batch:", check_batch(good, SCHEMA) or "passed")
+print("bad batch:")
+for problem in check_batch(bad, SCHEMA):
+    print("  -", problem)
+```
+
+The bad batch has amounts in pounds as floats, a category with a capital letter, and a missing count, and each would have quietly degraded the scores. Libraries such as **pandera**, **Great Expectations** and pydantic models do this at scale; the principle is to write down what the model was trained on and check every batch against it.
+
+### Training/serving skew
+
+The features a model sees live must be computed exactly as they were in training. When training uses a pandas pipeline over history and the live service recomputes features in different code (often another language, or a streaming system), they drift apart: a window that includes the current transaction in one and not the other, a time zone, a rounding rule. That's **training/serving skew**, and it's invisible to accuracy metrics until labels arrive. The test is simple: take a sample of logged live requests, recompute their features with the training code, and compare.
+
+```python
+import numpy as np
+import pandas as pd
+
+history = pd.DataFrame({
+    "customer_id": [7, 7, 7, 7, 9, 9],
+    "ts": pd.to_datetime(["2025-03-01 09:00", "2025-03-01 12:00", "2025-03-01 20:00", "2025-03-02 08:00",
+                          "2025-03-01 10:00", "2025-03-02 11:00"]),
+    "amount_pence": [1200, 800, 15000, 600, 4000, 2500],
+})
+
+def training_features(df):
+    """Offline: transactions by the same customer in the previous 24 hours, excluding this one."""
+    df = df.sort_values("ts")
+    counts = df.set_index("ts").groupby("customer_id")["amount_pence"].rolling("24h", closed="left").count()
+    return counts.fillna(0).astype(int).to_numpy()
+
+def serving_feature(customer_id, ts, recent):
+    """Online: the service's own implementation, run as each payment arrives."""
+    return sum(1 for c, t in recent if c == customer_id and ts - pd.Timedelta(hours=24) <= t <= ts)
+
+offline = training_features(history)
+ordered = history.sort_values(["customer_id", "ts"])
+recent = list(zip(history["customer_id"], history["ts"]))
+online = np.array([serving_feature(c, t, recent) for c, t in zip(ordered["customer_id"], ordered["ts"])])
+print(pd.DataFrame({"customer": ordered["customer_id"], "time": ordered["ts"], "training": offline, "serving": online}).to_string(index=False))
+print(f"mismatches: {(offline != online).sum()} of {len(online)}")
+```
+
+The serving code counts the current payment as well, so every value is one higher than in training. Nothing errors; the model just sees a slightly different world. Run this comparison in CI and on a sample of live traffic every day, and fail loudly on any mismatch. **Feature stores** (Feast, and the ones built into cloud ML platforms) exist largely to remove this class of bug by computing each feature once, in one place, for both training and serving.
+
+## Rolling out a new model
+
+A new model that wins offline still has to prove itself live, and a bad release should be cheap to undo. The standard sequence:
+
+1. **Shadow mode**: the new model scores live traffic alongside the current one (the **champion**), but its outputs aren't used. Compare their predictions and check the skew test, latency and error rates. No customer is affected.
+2. **Canary**: send a small share of traffic (say 5%) to the new model and watch the guardrails (errors, latency, complaint rate, alert rate). Roll back automatically if one breaks.
+3. **A/B test**: if the model changes something customers experience (prices, recommendations, which claims are investigated), randomise between champion and **challenger** and measure the business metric, exactly as in [Experiments and A/B tests](/learn/math-for-ml/experiments-and-ab-tests): a plan, a sample size, guardrails, and no peeking.
+4. **Promote** the challenger, keeping the old version ready for an instant rollback.
+
+A **model registry** keeps track of the versions and which one is live. In MLflow (the code below matches MLflow 3.x), each registered version gets a number, and an **alias** such as `champion` points at the one serving traffic. The service loads the model by alias, so promotion or rollback is a one-line change to the alias, not a redeploy:
+
+```python static
+import mlflow
+from mlflow import MlflowClient
+
+with mlflow.start_run():
+    info = mlflow.sklearn.log_model(challenger, name="model", registered_model_name="fraud-model")
+
+client = MlflowClient()
+client.set_registered_model_alias("fraud-model", "challenger", info.registered_model_version)
+
+# After shadow mode, canary and the A/B test: promote. Rolling back is the same call with the old version.
+client.set_registered_model_alias("fraud-model", "champion", info.registered_model_version)
+
+# In the scoring service
+model = mlflow.pyfunc.load_model("models:/fraud-model@champion")
+```
 
 ## Tools you'll meet
 
@@ -418,6 +625,71 @@ def test_never():
     assert first_alert([0.1, 0.2, 0.1, 0.2], 2, 0.5) is None
 :::
 
+:::exercise track-psi-null A drift threshold that knows the sample size
+Write `psi_threshold(reference, n_current, n_bins=10, n_sims=500, quantile=0.99, seed=0)`. With `rng = np.random.default_rng(seed)`, repeat `n_sims` times: draw a resample of the reference with replacement (`rng.choice(reference, len(reference))`), then a "current" sample of `n_current` values with replacement (`rng.choice(reference, n_current)`), in that order, and compute `psi` between them (provided). Return the `quantile` of the simulated PSI values as a float. Values above it are unusual even without drift.
+
+@@starter
+import numpy as np
+
+def psi(expected, actual, n_bins=10):
+    expected, actual = np.asarray(expected, dtype=float), np.asarray(actual, dtype=float)
+    edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1)[1:-1])
+    e = np.bincount(np.searchsorted(edges, expected, side="right"), minlength=n_bins) / len(expected)
+    a = np.bincount(np.searchsorted(edges, actual, side="right"), minlength=n_bins) / len(actual)
+    e, a = np.clip(e, 1e-6, None), np.clip(a, 1e-6, None)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+def psi_threshold(reference, n_current, n_bins=10, n_sims=500, quantile=0.99, seed=0):
+    return 0.25
+
+@@solution
+import numpy as np
+
+def psi(expected, actual, n_bins=10):
+    expected, actual = np.asarray(expected, dtype=float), np.asarray(actual, dtype=float)
+    edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1)[1:-1])
+    e = np.bincount(np.searchsorted(edges, expected, side="right"), minlength=n_bins) / len(expected)
+    a = np.bincount(np.searchsorted(edges, actual, side="right"), minlength=n_bins) / len(actual)
+    e, a = np.clip(e, 1e-6, None), np.clip(a, 1e-6, None)
+    return float(np.sum((a - e) * np.log(a / e)))
+
+def psi_threshold(reference, n_current, n_bins=10, n_sims=500, quantile=0.99, seed=0):
+    rng = np.random.default_rng(seed)
+    reference = np.asarray(reference, dtype=float)
+    sims = []
+    for _ in range(n_sims):
+        ref = rng.choice(reference, len(reference))
+        cur = rng.choice(reference, n_current)
+        sims.append(psi(ref, cur, n_bins))
+    return float(np.quantile(sims, quantile))
+
+@@tests
+import numpy as np
+
+REF = np.random.default_rng(3).gamma(2.0, 30.0, 150)
+
+def test_matches_reference():
+    """Follows the resampling recipe exactly"""
+    rng = np.random.default_rng(0)
+    sims = [psi(rng.choice(REF, 150), rng.choice(REF, 80), 10) for _ in range(200)]
+    assert np.isclose(psi_threshold(REF, 80, n_sims=200), np.quantile(sims, 0.99))
+
+def test_small_samples_need_higher_thresholds():
+    """Smaller samples are noisier, so the threshold is higher"""
+    assert psi_threshold(REF, 50) > psi_threshold(REF, 2000)
+
+def test_fewer_bins_lower_threshold():
+    """Fewer bins mean less noise"""
+    assert psi_threshold(REF, 150, n_bins=4) < psi_threshold(REF, 150, n_bins=10)
+
+def test_well_above_rule_of_thumb():
+    """With 150 rows a side and 10 bins, noise alone often beats 0.25"""
+    assert psi_threshold(REF, 150) > 0.25
+
+@@hint
+Loop `n_sims` times, drawing the reference resample first and the current sample second, and collect `psi(ref, cur, n_bins)`.
+:::
+
 :::quiz track-quiz Quick check
 ? Your best result from last month can't be reproduced. Which record would most likely have prevented this?
 - [x] The git commit, data fingerprint, library versions and random seeds of each run
@@ -436,6 +708,24 @@ def test_never():
 - [ ] The model is broken
 - [ ] Data drift in the features
 > Comparing against a benchmark on the same matches separates bad luck from a broken model.
+
+? A fraud model's precision, measured today, has fallen from 0.6 to 0.1 over the last two weeks. Chargebacks take about a month to arrive. What's the most likely explanation?
+- [x] Most of the recent frauds haven't been reported yet, so real frauds still look like false alarms
+- [ ] The model has broken and must be rolled back now
+- [ ] Fraudsters have stopped
+> Compare like with like: evaluate weeks old enough for their labels to have matured, and watch label-free signals in the meantime.
+
+? A daily check compares 120 of today's transactions with 120 from last week and reports a PSI of 0.2. What should you conclude?
+- [x] Little: with samples that small and 10 bins, noise alone gives a PSI of about 0.15, so you need a threshold that accounts for sample size
+- [ ] Moderate drift: investigate the data pipeline
+- [ ] Major drift: retrain immediately
+> Expected PSI with no drift is about (bins − 1)(1/n₁ + 1/n₂). Use bigger windows, fewer bins or a resampled threshold.
+
+? The live service computes "transactions in the last 24 hours" including the current one; the training pipeline excluded it. What's this called, and how do you catch it?
+- [x] Training/serving skew; recompute logged live requests with the training code and compare
+- [ ] Data drift; monitor PSI
+- [ ] Overfitting; use cross-validation
+> Skew is a bug in feature code, not a change in the world, so drift checks may never notice it.
 
 ? Why monitor predictions as well as outcomes?
 - [x] Prediction problems can be spotted immediately, before results arrive

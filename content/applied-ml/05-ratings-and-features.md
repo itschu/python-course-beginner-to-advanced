@@ -130,13 +130,14 @@ In this league everyone plays weekly, so rest days barely vary: a good reminder 
 
 ## Does a feature actually help?
 
-Don't add features because they sound clever. Test each one: compare walk-forward (or validation) log loss **with and without** it. If the improvement is tiny compared with the noise, leave it out: every extra feature is another chance to overfit.
+Don't add features because they sound clever. Test each one: compare walk-forward (or validation) log loss **with and without** it, on data that isn't your final test set. Then ask whether the difference is bigger than the noise. Because both versions are scored on the **same matches**, compare them match by match: the per-match difference in log loss is far less noisy than either score alone. A **paired bootstrap** resamples matches and recomputes the mean difference, giving an interval for it.
+
+Here the feature sets are trained on 2022-23 and compared on 2023-24, the validation season. 2024-25 stays out of the decision:
 
 ```python
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import log_loss
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -152,17 +153,35 @@ for col in ["Pts", "GD"]:
 for col in ["ewm_Pts", "ewm_GD"]:
     wide = long.pivot(index="MatchId", columns="Side", values=col)
     df[f"{col}_diff"] = wide["Home"] - wide["Away"]
-df["Market"] = (1 / df["AvgH"]) / (1 / df["AvgH"] + 1 / df["AvgD"] + 1 / df["AvgA"])
 
 data = df.dropna(subset=["ewm_Pts_diff", "ewm_GD_diff"])
-train, test = data[data["Season"] < "2024-25"], data[data["Season"] == "2024-25"]
-for features in [["ewm_Pts_diff"], ["ewm_GD_diff"], ["ewm_Pts_diff", "ewm_GD_diff"]]:
+train, valid = data[data["Season"] == "2022-23"], data[data["Season"] == "2023-24"]
+
+def per_match_loss(features):
+    """Each validation match's log loss: -log(probability given to the actual result)."""
     model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(train[features], train["FTR"])
-    loss = log_loss(test["FTR"], model.predict_proba(test[features]), labels=model.classes_)
-    print(f"{' + '.join(features):>28}: test log loss {loss:.4f}")
+    probs = model.predict_proba(valid[features])
+    actual = np.searchsorted(model.classes_, valid["FTR"])
+    return -np.log(probs[np.arange(len(valid)), actual])
+
+losses = {name: per_match_loss(cols) for name, cols in
+          {"points": ["ewm_Pts_diff"], "goal difference": ["ewm_GD_diff"], "both": ["ewm_Pts_diff", "ewm_GD_diff"]}.items()}
+for name, loss in losses.items():
+    print(f"{name:>15}: validation log loss {loss.mean():.4f}")
+
+diff = losses["goal difference"] - losses["points"]          # negative favours goal difference
+rng = np.random.default_rng(0)
+boot = [rng.choice(diff, len(diff)).mean() for _ in range(5000)]
+low, high = np.percentile(boot, [2.5, 97.5])
+print(f"\ngoal difference minus points: {diff.mean():+.4f} per match, 95% interval {low:+.4f} to {high:+.4f}")
 ```
 
-Goal difference usually carries more information than points: a 4–0 and a lucky 1–0 earn the same points but tell you very different things about a team's strength.
+Goal difference scores best, by about 0.005 per match, and using both features is no better than goal difference alone. But the paired interval for the gap runs from about −0.012 to +0.002: it includes zero, so one validation season of 380 matches can't confirm it. The honest summary is "goal difference looks slightly better; not proven". There's a reason to *expect* it (a 4–0 and a lucky 1–0 earn the same points but say different things about a team's strength), so it's a reasonable choice, but treat it as a choice backed by reasoning and weak evidence, and check it again when more seasons are available.
+
+Two habits to take from this:
+
+- **Decide on validation data, never on the test season.** Comparing feature sets on the test season and keeping the winner turns the test score into a selection, exactly the mistake that [Data leakage, the silent killer](/learn/applied-ml/data-leakage) warns about.
+- **Put an interval on every comparison.** A difference of 0.001 in log loss means nothing without one.
 
 ## Practice
 
@@ -260,7 +279,7 @@ def test_home_draw_costs_home_team():
 - [ ] Removes the 5 oldest values
 > Recent observations count most, old ones fade smoothly.
 
-? You add a clever feature and test log loss improves from 1.0463 to 1.0461. What should you do?
+? You add a clever feature and validation log loss improves from 1.0463 to 1.0461, with a paired bootstrap interval for the difference of −0.0020 to +0.0016. What should you do?
 - [x] Probably leave it out: the gain is within noise and adds overfitting risk
 - [ ] Always keep it
 - [ ] Add ten more like it
