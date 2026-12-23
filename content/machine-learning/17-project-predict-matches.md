@@ -96,6 +96,8 @@ def test_predictive():
 
 ## Step 2: Rolling form
 
+Form is a rolling average of recent results. One decision to make on purpose: what happens at the start of a season? Here the window carries over the summer, so a team's first match of August uses its form from April. [Time series with pandas](/learn/data-analysis/time-series) compared that with resetting the window each season (grouping by team *and* season), which leaves every team without form for its first few matches but avoids judging a rebuilt squad on last spring. Neither is wrong; the exercise carries form over, and Step 6 asks you to test the alternative.
+
 :::exercise pm-form Leak-free form features
 Write `add_form(df, window=6)`. `df` is sorted by date with a fresh 0..n-1 index. Return a copy with six new columns: `HomeForm`, `AwayForm` (average points per match), `HomeGF`, `AwayGF` (average goals scored) and `HomeGA`, `AwayGA` (average goals conceded), each over that team's previous `window` matches **at any venue**, not including the current match. Use `min_periods=3` (NaN before a team has 3 previous matches).
 
@@ -443,6 +445,7 @@ This is what real sports modelling looks like. Beating base rates is achievable;
 Ideas to try (and Phase 6 covers several):
 
 - **Tune** Elo's `k`, `home_adv` and `carry` on a validation season (not the test season!).
+- **Reset form each season**: group by team and season before the rolling window, fill the first few matches of each season (with the team's Elo-based expectation, or a missing-value indicator), and compare log loss on the validation season. Elo's `carry` already does a gentler version of the same thing.
 - **Regularise more** (smaller `C`) when using many features.
 - Use the **market probabilities as a feature** and see whether your features add anything on top of the market. (Spoiler: it's harder than you'd think to even match the market this way with so little data.)
 - **Calibrate** the probabilities and evaluate a **betting strategy** with a proper walk-forward backtest (Phase 6).

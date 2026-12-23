@@ -198,4 +198,78 @@ export const datasets: Dataset[] = [
     columns: "user_id, first_seen, variant, device, new_customer, pre_spend_pence, converted, revenue_pence, payment_error",
     synthetic: true,
   },
+  /*
+   * Machine learning datasets, made by scripts/generate_ml_datasets.py (seeded: reruns are byte-identical). Money is integer
+   * pence, except loans.csv, which uses whole pounds because applications state incomes and loan amounts in whole pounds.
+   *
+   * transactions.csv, card payments at a UK card issuer, 1 Jan to 30 Jun 2025 (30,817 rows, 1,400 cards, 345 frauds = 1.1%)
+   *   txn_id; customer_id; txn_ts ("YYYY-MM-DD HH:MM"); amount_pence; merchant_category (grocery, fuel, restaurants,
+   *   transport, fashion, electronics, travel, digital_goods, gift_cards); channel (contactless, chip_and_pin, online);
+   *   new_device (1 if an online payment came from a device the card hadn't used; always 0 in person); country_mismatch;
+   *   txns_last_24h, minutes_since_last (blank for a card's first payment) and avg_amount_90d_pence (blank if no earlier
+   *   payment), all from the card's own earlier payments only; is_fraud (final truth); chargeback_date ("YYYY-MM-DD", the
+   *   day the fraud was reported; blank for legitimate payments; median 14 days after the payment, 96% within 60 days).
+   *   Built in: fraud comes in bursts of 1-5 payments within hours of a card's details being stolen, mostly online, often
+   *   from a new device or abroad, at odd hours, for electronics, gift cards and digital goods, sometimes after a tiny
+   *   "card test" payment; holidays cause legitimate country mismatches; from 1 May 2025 stolen physical cards (contactless,
+   *   under £100, ordinary shops) become a larger share of fraud, so a model trained on January-April sees a shifted pattern.
+   * loans.csv, personal-loan applications, Jan 2023 to Jun 2024 (12,000 rows; 8.2% defaulted)
+   *   application_id; application_date; age; sex (F, M: for fairness analysis, with NO direct effect on default);
+   *   employment_status (employed, self_employed, contract, unemployed, retired); years_in_job (blank when not working);
+   *   annual_income_gbp (5% blank; 25% blank for the self-employed); monthly_debt_gbp; loan_amount_gbp; term_months
+   *   (24, 36, 48, 60); purpose; home_ownership (rent, mortgage, own); credit_history_years; missed_payments_2y;
+   *   open_credit_lines; arrears_letters; defaulted (within 12 months). Outcomes exist for every row, as if all were approved.
+   *   Built in: default rises with the debt-to-income ratio (debts plus the new instalment over monthly income) and missed
+   *   payments, falls with credit history length; unemployed, contract and self-employed applicants, renters, business and
+   *   debt-consolidation loans are riskier; a synthetic pay gap makes incomes lower for F, so sex and income correlate;
+   *   age and credit history correlate at 0.94; open_credit_lines has no effect of its own. THE LEAK: arrears_letters are
+   *   sent while a loan is going wrong (recorded after the decision); 3 or more always means default.
+   * subscriptions.csv, a streaming service's subscribers at four quarter-ends of 2024 (14,657 rows, 5,386 subscribers)
+   *   customer_id; snapshot_date (2024-03-31, -06-30, -09-30, -12-31); plan (basic, standard, premium); contract (monthly,
+   *   annual); monthly_fee_pence (699, 1099, 1599); tenure_months; profiles; signup_partner (P001-P080, blank = signed up
+   *   directly, 55%; a few partners bring deal-hunters who churn far more); logins_30d; hours_30d; hours_change_pct (vs the
+   *   previous snapshot, blank when there's nothing to compare: 37%); support_contacts_90d; payment_failures_90d;
+   *   discount_ends_in_days (blank without an introductory discount: 93%); retention_offer; churned_90d (cancelled within
+   *   90 days after the snapshot; 14.1%). Built in: churn rises with low and falling engagement, support contacts, payment
+   *   failures, a discount ending within 90 days and very short tenure; annual contracts churn less. THE LEAK:
+   *   retention_offer is made when a subscriber asks to cancel, inside the 90-day outcome window.
+   * tickets.csv, customer messages to the online shop above, 1 Sep to 29 Nov 2024 (4,000 rows)
+   *   ticket_id; created_at; channel (email, chat, web_form); text; category (where_is_my_order, damaged_or_faulty,
+   *   wrong_item, refund_status, change_or_cancel, account_and_login, payment_problem, product_question); second_category
+   *   (blank, or a second topic the message also raises: 12%); urgent (0/1: 12%). Messy on purpose: typos in about 2.5% of
+   *   words, capitals, vague one-liners ("any update?"), and about 4% of categories mislabelled by the agent.
+   * For recommenders and customer segments, use the shop's orders.csv, order_items.csv and products.csv.
+   */
+  {
+    file: "transactions.csv",
+    title: "Card transactions (fraud)",
+    description:
+      "Six months of card payments at a UK card issuer, about 1% fraudulent, with amount, merchant type, channel, device and country signals, recent-activity features, and the date each fraud was reported by a chargeback. For imbalanced classification, costs, thresholds and anomaly detection.",
+    columns: "txn_id, customer_id, txn_ts, amount_pence, merchant_category, channel, new_device, country_mismatch, txns_last_24h, minutes_since_last, avg_amount_90d_pence, is_fraud, chargeback_date",
+    synthetic: true,
+  },
+  {
+    file: "loans.csv",
+    title: "Loan applications",
+    description:
+      "12,000 personal-loan applications with income, debts, employment, credit history, the loan requested and whether the borrower defaulted within a year. Includes a protected attribute for fairness work and one column that leaks the outcome. Amounts in whole pounds.",
+    columns: "application_id, application_date, age, sex, employment_status, years_in_job, annual_income_gbp, monthly_debt_gbp, loan_amount_gbp, term_months, purpose, home_ownership, credit_history_years, missed_payments_2y, open_credit_lines, arrears_letters, defaulted",
+    synthetic: true,
+  },
+  {
+    file: "subscriptions.csv",
+    title: "Streaming subscriptions (churn)",
+    description:
+      "Quarterly snapshots of a streaming service's subscribers in 2024: plan, contract, tenure, viewing, support contacts, payment failures, sign-up partner, discounts, and whether they cancelled in the next 90 days. Missing values that mean something, a high-cardinality category and one leaking column.",
+    columns: "customer_id, snapshot_date, plan, contract, monthly_fee_pence, tenure_months, profiles, signup_partner, logins_30d, hours_30d, hours_change_pct, support_contacts_90d, payment_failures_90d, discount_ends_in_days, retention_offer, churned_90d",
+    synthetic: true,
+  },
+  {
+    file: "tickets.csv",
+    title: "Customer support tickets",
+    description:
+      "4,000 messy customer messages to an online homeware shop, each labelled with one of eight topics, sometimes a second topic, and an urgency flag. Typos, vague messages and a few mislabelled tickets included. For text classification and multi-label routing.",
+    columns: "ticket_id, created_at, channel, text, category, second_category, urgent",
+    synthetic: true,
+  },
 ];

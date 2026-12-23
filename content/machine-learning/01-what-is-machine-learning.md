@@ -106,28 +106,35 @@ For classification, good baselines are "always predict the most common class" an
 
 ## Classification in one minute
 
-Classifiers work the same way. scikit-learn ships with some small datasets that need no download, like this one on breast tumours (malignant or benign) described by 30 measurements:
+Classifiers work the same way. `subscriptions.csv` holds quarterly snapshots of a streaming service's subscribers: their plan, how long they've subscribed, how much they watch, how often they've contacted support, and whether they cancelled in the next 90 days (`churned_90d`). It's synthetic, but built like real churn data. Can a model tell who's about to leave?
 
 ```python
-from sklearn.datasets import load_breast_cancer
+import numpy as np
+import pandas as pd
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-X, y = load_breast_cancer(return_X_y=True)
+subs = pd.read_csv("data/subscriptions.csv")
+X = subs[["tenure_months", "logins_30d", "hours_30d", "support_contacts_90d", "payment_failures_90d", "monthly_fee_pence"]]
+y = subs["churned_90d"]
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, random_state=0, stratify=y)
 
 baseline = DummyClassifier(strategy="most_frequent").fit(X_train, y_train)
 model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(X_train, y_train)
-
 print(f"baseline accuracy: {baseline.score(X_test, y_test):.3f}")
 print(f"model accuracy:    {model.score(X_test, y_test):.3f}")
-print("probabilities for 3 test cases:", model.predict_proba(X_test[:3]).round(3))
+
+p_churn = model.predict_proba(X_test)[:, 1]
+riskiest = np.argsort(-p_churn)[: len(p_churn) // 10]
+print(f"churn rate overall: {y_test.mean():.1%}; among the 10% the model rates riskiest: {y_test.iloc[riskiest].mean():.1%}")
 ```
 
-`stratify=y` keeps the class proportions the same in both splits. `make_pipeline(StandardScaler(), ...)` standardises the features before the model (more on pipelines later in this phase). `predict_proba` gives probabilities, which, as you know from Phase 4, are what you need for decisions.
+`stratify=y` keeps the share of churners the same in both splits. `make_pipeline(StandardScaler(), ...)` standardises the features before the model (more on pipelines later in this phase). `predict_proba` gives each subscriber a probability of leaving.
+
+Look at the accuracies: identical. Only about one subscriber in seven leaves, so "nobody leaves" is right 86% of the time, and the model, which predicts "leaves" only when it's more than 50% sure, never is. Yet the model is clearly useful: the tenth of subscribers it rates riskiest leave at two and a half times the average rate, which is exactly the list a retention team wants. The probabilities carry the value; the 0/1 predictions and their accuracy hide it. [Choosing the right metric](/learn/machine-learning/evaluation-metrics) and [Imbalanced data and the cost of mistakes](/learn/machine-learning/imbalanced-data-and-costs) show how to measure this properly.
 
 ## Practice
 

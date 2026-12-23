@@ -1,6 +1,6 @@
 ---
 title: "Unsupervised learning: clustering and PCA"
-summary: Group similar items with k-means, choose the number of clusters, and compress and visualise data with principal component analysis.
+summary: Group similar items with k-means, choose the number of clusters and profile them, and compress, visualise and interpret data with principal component analysis.
 minutes: 45
 kind: lesson
 ---
@@ -9,38 +9,53 @@ Unsupervised learning finds structure in data **without** a target. Two tools co
 
 ## k-means clustering
 
-k-means places `k` cluster centres and repeats two steps: assign each point to its nearest centre, then move each centre to the mean of its points. Let's group teams by playing style, using attacking and defensive statistics:
+k-means places `k` cluster centres and repeats two steps: assign each point to its nearest centre, then move each centre to the mean of its points. Let's group the online shop's 92 products by how they sell: price, margin, how many sell per week, and how much of each product's sales fall at Christmas (November-December) and in spring (March-May). A buyer planning stock would care about exactly these.
 
 ```python
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
-df = pd.read_csv("data/matches.csv")
-long = pd.concat([
-    pd.DataFrame({"Team": df["HomeTeam"], "GF": df["FTHG"], "GA": df["FTAG"], "Shots": df["HS"], "OnTarget": df["HST"]}),
-    pd.DataFrame({"Team": df["AwayTeam"], "GF": df["FTAG"], "GA": df["FTHG"], "Shots": df["AS"], "OnTarget": df["AST"]}),
-])
-teams = long.groupby("Team").mean()
+orders = pd.read_csv("data/orders.csv", parse_dates=["order_ts"]).drop_duplicates()
+items = pd.read_csv("data/order_items.csv").merge(orders.loc[orders["status"] == "completed", ["order_id", "order_ts"]])
+items = items[items["quantity"] > 0]
+catalogue = pd.read_csv("data/products.csv").set_index("product_id")
+month = items["order_ts"].dt.month
+weeks = (items["order_ts"].max() - items["order_ts"].min()).days / 7
+units = items.groupby("product_id")["quantity"].sum()
+products = pd.DataFrame({
+    "log_price": np.log(catalogue["unit_price_pence"] / 100),
+    "margin": 1 - catalogue["unit_cost_pence"] / catalogue["unit_price_pence"],
+    "log_units_per_week": np.log(units / weeks),
+    "christmas_share": items[month.isin([11, 12])].groupby("product_id")["quantity"].sum().reindex(units.index, fill_value=0) / units,
+    "spring_share": items[month.isin([3, 4, 5])].groupby("product_id")["quantity"].sum().reindex(units.index, fill_value=0) / units,
+}).dropna()
 
-X = StandardScaler().fit_transform(teams)          # k-means uses distances: scale first!
-kmeans = KMeans(n_clusters=3, n_init=10, random_state=0).fit(X)
-teams["Cluster"] = kmeans.labels_
-print(teams.groupby("Cluster").mean().round(2))
+X = StandardScaler().fit_transform(products)          # k-means uses distances: scale first!
+kmeans = KMeans(n_clusters=4, n_init=10, random_state=0).fit(X)
+products["cluster"] = kmeans.labels_
+products["category"] = catalogue["category"]
+print(products.groupby("cluster").mean(numeric_only=True).round(2))
+print(products.groupby("cluster")["category"].agg(lambda c: c.value_counts().head(2).to_dict()))
 
 fig, ax = plt.subplots(figsize=(6, 4))
-ax.scatter(teams["GF"], teams["GA"], c=teams["Cluster"], cmap="viridis", s=60)
-for name, row in teams.iterrows():
-    ax.annotate(name.split()[0], (row["GF"], row["GA"]), fontsize=7, xytext=(3, 3), textcoords="offset points")
-ax.set_xlabel("goals scored per match")
-ax.set_ylabel("goals conceded per match")
-ax.set_title("Teams clustered by style")
+ax.scatter(products["spring_share"], products["log_units_per_week"], c=products["cluster"], cmap="viridis", s=40)
+for pid, row in products.iterrows():
+    if row["spring_share"] > 0.5 or row["log_units_per_week"] > 1.4:
+        ax.annotate(catalogue.loc[pid, "product_name"], (row["spring_share"], row["log_units_per_week"]),
+                    fontsize=7, xytext=(3, 3), textcoords="offset points")
+ax.set_xlabel("share of units sold in March-May")
+ax.set_ylabel("log units sold per week")
+ax.set_title("Products clustered by how they sell")
 fig.tight_layout()
 plt.show()
 ```
 
-Always **scale** features before k-means. Otherwise the feature with the biggest numbers (shots, here) dominates the distances.
+Read the profile table to give each cluster a name. One is clearly the spring garden range: all Garden products, selling half their units in March to May. Another is the fast sellers, with by far the most units a week (stationery and tableware staples). The other two split the remaining products by price and margin: pricier, higher-margin kitchen and tableware, and cheaper, lower-margin, slower lines. Notice what *didn't* appear: no Christmas cluster, because in this shop most products get a similar Christmas lift. Clusters are only useful once you can describe them like this; the **profile** (each cluster's average of every feature, plus what's in it) is the deliverable, not the labels.
+
+Always **scale** features before k-means. Otherwise the feature with the biggest numbers dominates the distances. That's why price and sales go in as logs: a £60 product isn't "twice as different" from a £30 one as a £30 one is from a £5 one.
 
 ## Choosing k
 
@@ -76,11 +91,11 @@ plt.show()
 print("best silhouette at k =", list(ks)[int(np.argmax(silhouettes))])
 ```
 
-Clusters are a **description**, not a truth. Judge them by whether they're useful: do customer segments respond differently to offers? Do team styles predict anything?
+Clusters are a **description**, not a truth. Judge them by whether they're useful: do customer segments respond differently to offers? Would the buyer plan stock differently for each product group? And check they're **stable**: if you rerun on a resampled dataset, do the same products end up together? [Clustering in practice](/learn/machine-learning/clustering-in-practice) shows how, on customer data, along with methods that don't assume round clusters.
 
 ## Principal component analysis (PCA)
 
-PCA finds new axes (**principal components**) that capture as much of the data's variation as possible, ordered from most to least. Keeping the first few compresses the data while losing little information. The digits dataset has 64 features per image (8×8 pixels):
+PCA finds new axes (**principal components**) that capture as much of the data's variation as possible, ordered from most to least. Under the hood they're the eigenvectors of the features' covariance matrix, computed with the singular value decomposition; [Eigenvectors, SVD and PCA](/learn/math-for-ml/eigenvectors-svd-and-pca) derives them. Keeping the first few compresses the data while losing little information. The digits dataset has 64 features per image (8×8 pixels):
 
 ```python
 import matplotlib.pyplot as plt
@@ -112,9 +127,51 @@ Even in just two dimensions, the digits form visible groups. PCA is used to:
 
 Like k-means, PCA is sensitive to scale, so standardise features measured in different units first.
 
+### Scree plots and loadings
+
+How many components should you keep? A **scree plot** shows the share of variance each component explains; look for where it levels off, or keep enough to reach a target like 90%. And what *is* each component? Its **loadings** (`pca.components_`) are the weights it puts on each original feature, which is how you interpret it. Back to the products:
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+
+orders = pd.read_csv("data/orders.csv", parse_dates=["order_ts"]).drop_duplicates()
+items = pd.read_csv("data/order_items.csv").merge(orders.loc[orders["status"] == "completed", ["order_id", "order_ts"]])
+items = items[items["quantity"] > 0]
+catalogue = pd.read_csv("data/products.csv").set_index("product_id")
+month = items["order_ts"].dt.month
+weeks = (items["order_ts"].max() - items["order_ts"].min()).days / 7
+units = items.groupby("product_id")["quantity"].sum()
+products = pd.DataFrame({
+    "log_price": np.log(catalogue["unit_price_pence"] / 100),
+    "margin": 1 - catalogue["unit_cost_pence"] / catalogue["unit_price_pence"],
+    "log_units_per_week": np.log(units / weeks),
+    "christmas_share": items[month.isin([11, 12])].groupby("product_id")["quantity"].sum().reindex(units.index, fill_value=0) / units,
+    "spring_share": items[month.isin([3, 4, 5])].groupby("product_id")["quantity"].sum().reindex(units.index, fill_value=0) / units,
+}).dropna()
+
+pca = PCA().fit(StandardScaler().fit_transform(products))
+loadings = pd.DataFrame(pca.components_[:2].T, index=products.columns, columns=["PC1", "PC2"])
+print("variance explained:", pca.explained_variance_ratio_.round(3))
+print(loadings.round(2))
+
+fig, ax = plt.subplots(figsize=(5, 3))
+ax.bar(range(1, len(pca.explained_variance_ratio_) + 1), pca.explained_variance_ratio_)
+ax.set_xlabel("component")
+ax.set_ylabel("share of variance")
+ax.set_title("Scree plot")
+fig.tight_layout()
+plt.show()
+```
+
+Read a component by its largest loadings, positive and negative. A component that loads positively on spring share and negatively on Christmas share is a "season" axis: products high on it sell in spring, products low on it at Christmas. The sign of a whole component is arbitrary (flip every loading and it means the same), so read the contrasts, not the signs. With only five features and no dominant component, the scree plot falls gently: this data doesn't compress much, which is itself worth knowing.
+
 ## Unsupervised features for supervised models
 
-Cluster labels and principal components can become **features** for a supervised model. For example, a team's style cluster might help predict how matches between styles play out. When you do this, fit the clustering or PCA **inside** your training data only (or inside a pipeline, as in [Pipelines and feature engineering](/learn/machine-learning/pipelines-and-feature-engineering)), or you leak information from the test set.
+Cluster labels and principal components can become **features** for a supervised model. For example, a product's cluster might help forecast its demand, or a customer's segment might help predict churn. When you do this, fit the clustering or PCA **inside** your training data only (or inside a pipeline, as in [Pipelines and feature engineering](/learn/machine-learning/pipelines-and-feature-engineering)), or you leak information from the test set.
 
 ## Practice
 
@@ -182,16 +239,16 @@ def components_for(X, threshold):
 
 @@tests
 import numpy as np
-from sklearn.datasets import load_breast_cancer
+from sklearn.datasets import load_wine
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
-def test_breast_cancer():
+def test_wine():
     """Matches the expected count"""
-    X, _ = load_breast_cancer(return_X_y=True)
+    X, _ = load_wine(return_X_y=True)
     c = np.cumsum(PCA().fit(StandardScaler().fit_transform(X)).explained_variance_ratio_)
     assert components_for(X, 0.95) == int(np.argmax(c >= 0.95) + 1)
-    assert components_for(X, 0.5) < components_for(X, 0.95) < 30
+    assert components_for(X, 0.5) < components_for(X, 0.95) < 13
 
 def test_redundant_features():
     """Perfectly correlated features need only one component"""
