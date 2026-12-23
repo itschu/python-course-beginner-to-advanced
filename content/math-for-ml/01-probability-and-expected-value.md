@@ -1,49 +1,68 @@
 ---
 title: Probability and expected value
-summary: The rules of probability, conditional probability, Bayes' theorem, and expected value and variance, the two numbers that decide whether any bet, trade or decision is worth making.
+summary: The rules of probability, independence, conditional probability, Bayes' theorem for screening tests and base rates, and expected value and variance, the two numbers that decide whether any bet, trade or decision is worth making.
 minutes: 55
 kind: lesson
 ---
 
-Machine learning models output probabilities. Betting and trading are decisions made under uncertainty. Both rest on a handful of ideas from probability. We'll learn them by computing and simulating, not by proving theorems.
+Machine learning models output probabilities. Diagnosing a patient, blocking a payment, accepting a batch of parts, placing a bet: these are decisions made under uncertainty. All of them rest on a handful of ideas from probability. We'll learn them by computing and simulating, not by proving theorems.
 
 ## Probability basics
 
 A **probability** is a number from 0 (impossible) to 1 (certain). Three rules cover most of what you need:
 
 - **Complement:** $P(\text{not } A) = 1 - P(A)$
-- **Addition** (for outcomes that can't happen together): $P(A \text{ or } B) = P(A) + P(B)$
-- **Multiplication** (for independent events): $P(A \text{ and } B) = P(A) \times P(B)$
+- **Addition:** $P(A \text{ or } B) = P(A) + P(B) - P(A \text{ and } B)$. Subtract the overlap, or you count it twice. When $A$ and $B$ can't happen together (they're **mutually exclusive**), the overlap is 0 and the probabilities simply add.
+- **Multiplication:** $P(A \text{ and } B) = P(A) \times P(B \mid A)$, where $P(B \mid A)$ is the probability of $B$ once you know $A$ happened (more on that below). When $A$ and $B$ are **independent**, knowing one tells you nothing about the other, so $P(B \mid A) = P(B)$ and $P(A \text{ and } B) = P(A) \times P(B)$.
+
+A parcel carrier's records show that 8% of parcels arrive late, 3% arrive damaged, and 1.2% are both:
 
 ```python
-p_home, p_draw = 0.46, 0.25
+p_late, p_damaged, p_both = 0.08, 0.03, 0.012
 
-p_away = 1 - p_home - p_draw                 # complement: the three outcomes cover everything
-p_not_lose_home = p_home + p_draw            # addition: home win OR draw ("double chance")
-p_two_home_wins = p_home * p_home            # multiplication: two independent matches
-p_at_least_one_draw_in_5 = 1 - (1 - p_draw) ** 5
+p_on_time = 1 - p_late                                   # complement
+p_problem = p_late + p_damaged - p_both                  # addition: late OR damaged, counting the overlap once
+print(f"on time {p_on_time:.0%}; late or damaged {p_problem:.1%} (not {p_late + p_damaged:.0%})")
 
-print(f"away {p_away:.2f}, home doesn't lose {p_not_lose_home:.2f}")
-print(f"two home wins {p_two_home_wins:.3f}, at least one draw in five matches {p_at_least_one_draw_in_5:.3f}")
+# Are they independent? If so, P(both) would equal P(late) x P(damaged).
+print(f"if independent, both would happen {p_late * p_damaged:.2%} of the time; actually {p_both:.1%}")
+print(f"P(damaged | late) = {p_both / p_late:.0%}, against P(damaged) = {p_damaged:.0%} overall")
 ```
 
-The multiplication rule is why accumulator bets ("parlays") are so attractive to bookmakers: five selections at 60% each have only a $0.6^5 \approx 8\%$ chance of all winning, and the bookmaker's margin is multiplied five times too.
+Late parcels are five times as likely to be damaged as parcels in general: they're the ones that went through an extra depot, or sat in a wet van. Multiplying probabilities as if events were independent, when they share a cause, badly underestimates how often they happen together. That mistake has a long history: in risk models that treated mortgage defaults as independent, in safety cases that treated two backup pumps on the same power supply as independent, and in accumulator bets ("parlays"), where five selections at 60% each have only a $0.6^5 \approx 8\%$ chance of all winning, and the bookmaker's margin is multiplied five times too.
+
+### Checking independence in data
+
+With data you can check independence directly: compare the conditional rate with the overall rate. Are houses with gardens spread evenly across neighbourhoods?
+
+```python
+import pandas as pd
+
+houses = pd.read_csv("data/houses.csv")
+overall = houses["has_garden"].mean()
+by_area = houses.groupby("neighbourhood")["has_garden"].mean()
+print(f"P(garden) = {overall:.2f}")
+print(by_area.round(2).rename("P(garden | neighbourhood)"))
+```
+
+If having a garden were independent of the neighbourhood, every row would be close to the overall rate. Big gaps mean the two are related, which is exactly what makes one useful for predicting the other. Here most neighbourhoods are close to 53%, and Industrial stands out at 64%. (How big a gap is too big to be chance is a question for [Hypothesis testing](/learn/math-for-ml/hypothesis-testing).)
 
 ## Probability as long-run frequency
 
-A probability says how often something happens over many repetitions. Simulation makes this concrete. This is the **law of large numbers**: the observed frequency settles towards the true probability as the number of trials grows.
+A probability says how often something happens over many repetitions. Simulation makes this concrete. This is the **law of large numbers**: the observed frequency settles towards the true probability as the number of trials grows. A production line makes parts with a true defect rate of 2%:
 
 ```python
 import numpy as np
 
 rng = np.random.default_rng(0)
-p = 0.46
+p = 0.02
 for n in [10, 100, 1_000, 10_000, 1_000_000]:
-    wins = rng.random(n) < p
-    print(f"{n:>9,} matches: home win rate {wins.mean():.4f}")
+    defective = rng.random(n) < p
+    print(f"{n:>9,} parts inspected: defect rate {defective.mean():.4f}")
+print(f"chance of finding no defects at all in 10 parts: {(1 - p) ** 10:.0%}")
 ```
 
-With 10 matches, the observed rate can be wildly off. That's the first warning about judging a strategy (or a tipster) on a small sample.
+With 10 parts, the observed rate can be wildly off: five times the truth here, and most of the time it would be exactly zero. That's the first warning about judging anything (a supplier, a strategy, a tipster) on a small sample.
 
 ## Conditional probability
 
@@ -77,21 +96,45 @@ $$
 P(A \mid B) = \frac{P(B \mid A)\, P(A)}{P(B)}
 $$
 
-A classic example. A tipster claims to be skilled. Suppose only 5% of tipsters truly have an edge. A skilled tipster shows a profit over a season 80% of the time, but an unskilled one still does 30% of the time by luck. A tipster shows a profit. How likely are they to be skilled?
+The classic case is **medical screening**. A screening test for a disease has:
+
+- **sensitivity** 90%: it's positive for 90% of people who have the disease, $P(+ \mid \text{disease})$;
+- **specificity** 95%: it's negative for 95% of people who don't, so it gives a **false positive** for the other 5%;
+- and the disease's **prevalence**, the share of people screened who have it, is 1%.
+
+You test positive. How likely is it that you have the disease?
 
 ```python
-p_skilled = 0.05
-p_profit_given_skilled = 0.80
-p_profit_given_unskilled = 0.30
+prevalence, sensitivity, specificity = 0.01, 0.90, 0.95
 
-p_profit = p_profit_given_skilled * p_skilled + p_profit_given_unskilled * (1 - p_skilled)
-p_skilled_given_profit = p_profit_given_skilled * p_skilled / p_profit
+p_positive = sensitivity * prevalence + (1 - specificity) * (1 - prevalence)
+ppv = sensitivity * prevalence / p_positive                 # P(disease | positive)
+npv = specificity * (1 - prevalence) / (1 - p_positive)     # P(no disease | negative)
+print(f"P(positive) = {p_positive:.4f}")
+print(f"P(disease | positive) = {ppv:.1%}   (the positive predictive value)")
+print(f"P(no disease | negative) = {npv:.2%}   (the negative predictive value)")
 
-print(f"P(profit) = {p_profit:.3f}")
-print(f"P(skilled | profitable season) = {p_skilled_given_profit:.1%}")
+# The same thing as counts, which is how to explain it to anyone
+people = 10_000
+sick = people * prevalence
+true_pos, false_pos = sick * sensitivity, (people - sick) * (1 - specificity)
+print(f"\nOf {people:,} people: {true_pos:.0f} true positives and {false_pos:.0f} false positives")
 ```
 
-Only about 12%. Most profitable tipsters are lucky, because unskilled ones vastly outnumber skilled ones. This **base rate** effect fools people constantly: in medical tests, in fraud detection, and in judging investment managers.
+Only about 15%. The test is good, but the disease is rare: of 10,000 people, the 100 who are ill produce 90 true positives, while the 9,900 who aren't produce 495 false alarms. That's why screening programmes follow a positive result with a second, more specific test, and why the same test is far more useful in a clinic, where many patients already have symptoms and the prevalence is higher:
+
+```python
+def ppv(prevalence, sensitivity=0.90, specificity=0.95):
+    return sensitivity * prevalence / (sensitivity * prevalence + (1 - specificity) * (1 - prevalence))
+
+for prev in [0.001, 0.01, 0.10, 0.30]:
+    print(f"prevalence {prev:>5.1%}: P(disease | positive) = {ppv(prev):.0%}")
+
+first = ppv(0.01)
+print(f"\nafter one positive: {first:.0%}; after a second, independent positive: {ppv(first):.0%}")
+```
+
+This **base rate** effect fools people constantly. Fraud models flag mostly legitimate payments when fraud is rare; most "profitable" tipsters are lucky when skilled ones are rare; a security alarm that's "99% accurate" still rings mostly for nothing. Whenever you hear an accuracy figure, ask: how common is the thing being detected?
 
 ## Expected value
 
@@ -117,6 +160,20 @@ print(f"{ev(1 / 2.10, 2.10):+.3f} per unit: your probability equals the implied 
 ```
 
 A bet has positive EV exactly when $p > 1/o$: your probability beats the implied probability. Every serious betting or trading strategy comes down to this.
+
+Expected value decides far more than bets. A card payments team has a model that gives each transaction a probability of fraud. Blocking a fraudulent payment saves its amount; blocking a genuine one costs a lost sale and an annoyed customer, which the team values at £15. Block when the expected saving beats the expected cost:
+
+```python
+def ev_of_blocking(p_fraud, amount, cost_of_false_block=15.0):
+    return p_fraud * amount - (1 - p_fraud) * cost_of_false_block
+
+for p_fraud, amount in [(0.02, 40), (0.02, 2_000), (0.30, 40), (0.10, 120)]:
+    ev = ev_of_blocking(p_fraud, amount)
+    print(f"P(fraud) {p_fraud:.0%}, £{amount:>5,}: EV of blocking £{ev:+8.2f} -> {'block' if ev > 0 else 'allow'}")
+```
+
+The same 2% fraud probability means "allow" for a £40 payment and "block" for a £2,000 one. A single probability threshold for every payment would be wrong for both. Turning probabilities into decisions through costs is something you'll do again and again in this course.
+
 
 ## Variance: how bumpy is the ride?
 
@@ -248,8 +305,8 @@ p_spam_given_winner = round(bayes(0.02, 0.40, 0.005), 3)
 import math
 
 def test_bayes_function():
-    """The tipster example gives about 12.3%"""
-    assert math.isclose(bayes(0.05, 0.8, 0.3), 0.04 / 0.325)
+    """The screening example: P(disease | positive) is about 15.4%"""
+    assert math.isclose(bayes(0.01, 0.90, 0.05), 0.009 / 0.0585)
 
 def test_spam():
     """P(spam | 'winner') is 0.62"""
@@ -258,6 +315,52 @@ def test_spam():
 def test_no_information():
     """Evidence that's equally likely either way doesn't change the prior"""
     assert math.isclose(bayes(0.3, 0.5, 0.5), 0.3)
+:::
+
+:::exercise prob-fraud Block or allow?
+A payments team has to decide, for each transaction, whether to block it. Write `block_decisions(p_fraud, amounts, cost_false_block, review_cost=None)`:
+
+- `p_fraud` and `amounts` are lists of the same length: each payment's probability of being fraud, and its amount in pounds.
+- Blocking saves the amount if the payment is fraud, and costs `cost_false_block` if it's genuine.
+- Return a list of `"block"` or `"allow"`, choosing `"block"` when the expected value of blocking, $p \times \text{amount} - (1 - p) \times \text{cost}$, is **positive**.
+- If `review_cost` is given, there's a third option, `"review"`: a person checks the payment for `review_cost` pounds and always gets it right, so its expected value is $p \times \text{amount} - \text{review cost}$. Choose whichever of the three options has the highest expected value (allowing has expected value 0). On ties, prefer `"allow"`, then `"review"`.
+
+@@starter
+def block_decisions(p_fraud, amounts, cost_false_block, review_cost=None):
+    return ["allow"] * len(amounts)
+
+@@solution
+def block_decisions(p_fraud, amounts, cost_false_block, review_cost=None):
+    decisions = []
+    for p, amount in zip(p_fraud, amounts):
+        options = {"allow": 0.0}
+        if review_cost is not None:
+            options["review"] = p * amount - review_cost
+        options["block"] = p * amount - (1 - p) * cost_false_block
+        decisions.append(max(options, key=lambda k: options[k]))
+    return decisions
+
+@@tests
+def test_amount_matters():
+    """The same probability can mean allow for a small payment and block for a big one"""
+    assert block_decisions([0.02, 0.02], [40, 2000], 15) == ["allow", "block"]
+
+def test_break_even():
+    """Exactly break-even is allowed, not blocked"""
+    # 0.5 * 15 - 0.5 * 15 = 0
+    assert block_decisions([0.5], [15], 15) == ["allow"]
+
+def test_review_option():
+    """A cheap review beats blocking when a wrong block is expensive"""
+    got = block_decisions([0.05, 0.05, 0.9, 0.001], [400, 400, 400, 400], 30, review_cost=5)
+    assert got == ["review", "review", "block", "allow"], got
+
+def test_review_not_given():
+    """Without a review option, only block or allow"""
+    assert block_decisions([0.05, 0.1], [400, 400], 30) == ["allow", "block"]
+
+@@hint
+Build a dictionary of options and their expected values, inserting `"allow"` first and `"review"` second. `max` returns the first key with the highest value, so insertion order breaks ties.
 :::
 
 :::quiz prob-quiz Quick check
@@ -278,9 +381,15 @@ def test_no_information():
 - [ ] It stays constant
 > EV grows like n, so the signal eventually beats the noise.
 
-? Why might most profitable tipsters still be unskilled?
-- [x] Unskilled tipsters are far more common, and many get lucky
-- [ ] Skilled tipsters always lose money
-- [ ] Profits are impossible without skill
-> That's the base rate effect, which Bayes' theorem makes precise.
+? A fraud model catches 95% of fraud and wrongly flags 2% of genuine payments. Fraud is 1 payment in 1,000. Roughly what share of flagged payments are fraud?
+- [ ] 95%
+- [ ] 50%
+- [x] About 5%
+> Per 100,000 payments: 95 frauds caught against about 2,000 genuine payments flagged. The base rate dominates.
+
+? Faults in two backup pumps are each 1% likely in a year. Why might "both fail" be much more likely than 0.01%?
+- [x] They may share a cause, such as the same power supply, so they aren't independent
+- [ ] Probabilities can't be multiplied
+- [ ] Because 1% is a rough estimate
+> Multiplying assumes independence. Shared causes make joint failures far more common.
 :::

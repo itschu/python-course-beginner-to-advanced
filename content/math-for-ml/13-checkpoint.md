@@ -1,11 +1,11 @@
 ---
 title: "Checkpoint: Math & Statistics for ML"
-summary: Expected value, distributions, uncertainty, hypothesis tests, linear algebra and gradient descent in one test.
+summary: Expected value, distributions, uncertainty, maximum likelihood, Bayesian inference, hypothesis tests, A/B tests, linear algebra, PCA and gradient descent in one test.
 minutes: 60
 kind: checkpoint
 ---
 
-**Passing standard:** all three exercises pass and you score at least 8/10 on the quiz.
+**Passing standard:** all seven exercises pass and you score at least 15/18 on the quiz.
 
 :::quiz phase4-final Phase 4 quiz
 ? A bet at decimal odds 2.5 wins with probability 0.45. What is its expected profit per unit staked?
@@ -67,6 +67,54 @@ kind: checkpoint
 - [ ] It makes the model more complex
 - [ ] It uses future data
 > Extreme estimates from small samples tend to be partly luck.
+
+? A screening test has 95% sensitivity and 95% specificity, for a condition 1 in 200 people have. Someone tests positive. Roughly how likely are they to have it?
+- [ ] 95%
+- [ ] 50%
+- [x] About 9%
+> Per 10,000 people: about 48 true positives against about 498 false positives. The base rate dominates.
+
+? You fit a model's parameters by maximum likelihood. What are you choosing?
+- [x] The parameter values that make the observed data most probable under the model
+- [ ] The parameter values that are most probable given the data
+- [ ] The values with the smallest standard errors
+> The second option is the Bayesian posterior's peak, which also needs a prior.
+
+? A warranty study ends with 40% of machines still working. How should their unknown lifetimes enter the analysis?
+- [ ] Drop them, since their lifetimes are unknown
+- [ ] Record them as failing on the last day of the study
+- [x] As censored observations: each contributes the probability of lasting at least as long as it was observed
+> Both shortcuts bias the average life downwards.
+
+? A chain has 80 stores of very different sizes. Partial pooling of their conversion rates will:
+- [x] Pull small stores' rates strongly towards the chain average, and leave big stores' rates nearly unchanged
+- [ ] Give every store the chain average
+- [ ] Leave every store's rate unchanged
+> The weight on a store's own rate is n / (n + a + b), so it depends on how much data the store has.
+
+? An A/B test was planned for four weeks. The team checks daily and stops on day 6, the first day p < 0.05. What's the main problem?
+- [ ] The sample is too large
+- [x] Stopping at the first significant look inflates the false-positive rate well above 5%
+- [ ] Six days is a whole number of weeks
+> Each look is another chance for noise to cross the line. Plan looks in advance with stricter thresholds, or don't stop early.
+
+? An A/B test's split is 51.5% / 48.5% on 100,000 users, when it was designed as 50/50. What do you do?
+- [x] Treat it as a sample ratio mismatch and find the cause before trusting any result
+- [ ] Nothing: 1.5 points is small
+- [ ] Weight the groups back to 50/50
+> At that size, a 1.5-point imbalance is far beyond chance. Something is losing or adding users unevenly.
+
+? Before running PCA on sensor readings in amps, °C, bar and litres per second, you should:
+- [x] Standardise each column, fitting the means and standard deviations on the training data
+- [ ] Sort each column
+- [ ] Nothing: PCA is unit-free
+> Otherwise the column with the biggest numbers dominates, and the test data leaks into the scaling.
+
+? Why does `np.linalg.lstsq` beat solving the normal equation for linear regression?
+- [x] Forming XᵀX squares the condition number, losing accuracy, and fails outright when columns are dependent
+- [ ] It gives a different, better answer in exact arithmetic
+- [ ] It's the only way to fit an intercept
+> Same target, but a numerically stable route to it, through the SVD.
 :::
 
 :::exercise cp4-ev-var Edge, risk and time
@@ -214,6 +262,185 @@ def test_matches_least_squares():
     assert np.isclose(a, ref_a, atol=1e-3) and np.isclose(b, ref_b, atol=1e-3)
 :::
 
+:::exercise cp4-rate Rates with different exposure
+An operations team logs incidents for several services, each watched for a different number of hours. Model each service's incidents as Poisson with a common rate $\lambda$ per hour, so a service watched for $t_i$ hours has mean $\lambda t_i$.
+
+Write `incident_rate(counts, hours)` returning a tuple `(rate, se)`: the maximum likelihood rate per hour, $\hat\lambda = \sum c_i / \sum t_i$, and its standard error $\sqrt{\hat\lambda / \sum t_i}$, both rounded to 5 decimals.
+
+(Averaging each service's own rate $c_i / t_i$ is a common mistake: it gives a service watched for 2 hours as much say as one watched for 2,000.)
+
+@@starter
+import numpy as np
+
+def incident_rate(counts, hours):
+    counts, hours = np.asarray(counts, float), np.asarray(hours, float)
+    rate = np.mean(counts / hours)
+    return (round(float(rate), 5), 0.0)
+
+@@solution
+import numpy as np
+
+def incident_rate(counts, hours):
+    counts, hours = np.asarray(counts, float), np.asarray(hours, float)
+    exposure = hours.sum()
+    rate = counts.sum() / exposure
+    return (round(float(rate), 5), round(float(np.sqrt(rate / exposure)), 5))
+
+@@tests
+import numpy as np
+from scipy import optimize, stats
+
+def test_value():
+    """Total incidents over total hours"""
+    rate, se = incident_rate([3, 0, 12], [100, 2, 400])
+    assert rate == round(15 / 502, 5) and se == round((15 / 502 / 502) ** 0.5, 5)
+
+def test_is_the_mle():
+    """Matches a numerical maximum of the Poisson likelihood"""
+    c, t = np.array([4, 7, 1, 9]), np.array([50.0, 120.0, 10.0, 200.0])
+    res = optimize.minimize_scalar(lambda lam: -stats.poisson.logpmf(c, lam * t).sum(), bounds=(1e-6, 1), method="bounded")
+    assert abs(incident_rate(c, t)[0] - res.x) < 1e-4
+
+def test_not_the_average_of_rates():
+    """A briefly watched service doesn't dominate"""
+    rate, _ = incident_rate([1, 10], [1, 1000])
+    assert rate < 0.02, "don't average the per-service rates"
+:::
+
+:::exercise cp4-supplier Inspect or not?
+A factory's prior for a supplier's defect rate is $\text{Beta}(a, b)$. The supplier has delivered `n` parts with `k` defects. Each month the factory uses `parts` parts; a defect that reaches the line costs `rework` pounds; inspecting every part costs `inspect` pounds per part and catches every defect.
+
+Write `inspection_plan(a, b, k, n, parts, rework, inspect)` returning a dictionary with `"posterior_mean"` (rounded to 5 decimals), `"cost_inspect"` and `"cost_skip"` (the expected monthly costs, rounded to 2 decimals) and `"decision"`: `"inspect"` if inspecting is cheaper in expectation, otherwise `"skip"`.
+
+@@starter
+def inspection_plan(a, b, k, n, parts, rework, inspect):
+    return {}
+
+@@solution
+def inspection_plan(a, b, k, n, parts, rework, inspect):
+    mean = (a + k) / (a + b + n)
+    cost_inspect = parts * inspect
+    cost_skip = parts * rework * mean
+    return {
+        "posterior_mean": round(mean, 5),
+        "cost_inspect": round(cost_inspect, 2),
+        "cost_skip": round(cost_skip, 2),
+        "decision": "inspect" if cost_inspect < cost_skip else "skip",
+    }
+
+@@tests
+def test_lesson_case():
+    """The Bayesian inference lesson's supplier: skipping is slightly cheaper"""
+    got = inspection_plan(8.1, 335.9, 3, 400, 8000, 15.0, 0.25)
+    assert got["posterior_mean"] == round(11.1 / 744, 5)
+    assert got["cost_inspect"] == 2000.0 and got["decision"] == "skip", got
+
+def test_expensive_rework():
+    """When rework is expensive, inspect"""
+    assert inspection_plan(8.1, 335.9, 3, 400, 8000, 45.0, 0.25)["decision"] == "inspect"
+
+def test_uses_the_prior():
+    """Zero defects so far doesn't mean a zero rate"""
+    got = inspection_plan(2, 60, 0, 40, 1000, 20.0, 0.1)
+    assert got["posterior_mean"] == round(2 / 102, 5) and got["decision"] == "inspect", got
+:::
+
+:::exercise cp4-ab Read an A/B test
+Write `read_test(conv_a, n_a, conv_b, n_b)` returning a dictionary with:
+
+- `"srm_p"`: the chi-square p-value for a 50/50 split of `n_a` and `n_b` (`scipy.stats.chisquare`), rounded to 4 decimals
+- `"lift"`: B's conversion rate minus A's, rounded to 4 decimals
+- `"ci"`: a 95% interval for the lift, `lift ± 1.96 × SE` with $\text{SE} = \sqrt{p_A(1-p_A)/n_A + p_B(1-p_B)/n_B}$, as a tuple rounded to 4 decimals
+- `"p_value"`: the two-sided p-value of the pooled z-test, $z = \text{lift} / \sqrt{\bar p(1 - \bar p)(1/n_A + 1/n_B)}$ with $\bar p$ the overall conversion rate, rounded to 4 decimals
+
+@@starter
+from scipy import stats
+
+def read_test(conv_a, n_a, conv_b, n_b):
+    return {}
+
+@@solution
+import math
+from scipy import stats
+
+def read_test(conv_a, n_a, conv_b, n_b):
+    pa, pb = conv_a / n_a, conv_b / n_b
+    lift = pb - pa
+    se = math.sqrt(pa * (1 - pa) / n_a + pb * (1 - pb) / n_b)
+    pooled = (conv_a + conv_b) / (n_a + n_b)
+    z = lift / math.sqrt(pooled * (1 - pooled) * (1 / n_a + 1 / n_b))
+    return {
+        "srm_p": round(float(stats.chisquare([n_a, n_b]).pvalue), 4),
+        "lift": round(lift, 4),
+        "ci": (round(lift - 1.96 * se, 4), round(lift + 1.96 * se, 4)),
+        "p_value": round(float(2 * stats.norm.sf(abs(z))), 4),
+    }
+
+@@tests
+from statsmodels.stats.proportion import proportions_ztest
+
+def test_checkout():
+    """The checkout test from Experiments and A/B tests"""
+    got = read_test(4092, 14062, 4351, 14152)
+    assert got["lift"] == 0.0165 and got["srm_p"] > 0.5
+    assert got["ci"][0] > 0.005 and got["ci"][1] < 0.028, got["ci"]
+    assert got["p_value"] == round(proportions_ztest([4351, 4092], [14152, 14062])[1], 4)
+
+def test_two_sided():
+    """A worse B gives the same p-value as an equally better B"""
+    assert read_test(500, 2000, 450, 2000)["p_value"] == read_test(450, 2000, 500, 2000)["p_value"]
+
+def test_srm():
+    """A badly unbalanced split has a tiny SRM p-value"""
+    assert read_test(300, 10000, 300, 9400)["srm_p"] < 0.001
+:::
+
+:::exercise cp4-pca How many components?
+Write `components_needed(X, target=0.9)`: standardise the columns of `X` (subtract the mean, divide by the standard deviation), take the singular values of the result, and return the smallest number of components whose explained variance ratios add up to at least `target`.
+
+@@starter
+import numpy as np
+
+def components_needed(X, target=0.9):
+    return 1
+
+@@solution
+import numpy as np
+
+def components_needed(X, target=0.9):
+    X = np.asarray(X, dtype=float)
+    Z = (X - X.mean(axis=0)) / X.std(axis=0)
+    s = np.linalg.svd(Z, compute_uv=False)
+    cumulative = np.cumsum(s ** 2) / np.sum(s ** 2)
+    return int(np.searchsorted(cumulative, target - 1e-12) + 1)
+
+@@tests
+import numpy as np
+from sklearn.decomposition import PCA
+
+def data(seed=0):
+    rng = np.random.default_rng(seed)
+    factors = rng.normal(size=(1000, 3))
+    X = factors @ rng.normal(size=(3, 10)) + rng.normal(0, 0.3, (1000, 10))
+    return X * rng.uniform(1, 500, 10)                    # wildly different units
+
+def test_matches_sklearn():
+    """Agrees with scikit-learn on standardised data"""
+    X = data()
+    Z = (X - X.mean(axis=0)) / X.std(axis=0)
+    cum = np.cumsum(PCA().fit(Z).explained_variance_ratio_)
+    for t in [0.5, 0.8, 0.9, 0.99]:
+        assert components_needed(X, t) == int(np.argmax(cum >= t) + 1), t
+
+def test_standardises():
+    """Units don't matter after standardising: three factors need about three components"""
+    assert components_needed(data(1), 0.9) == 3
+
+def test_exact_target():
+    """A target of 1.0 needs every component"""
+    assert components_needed(data(2)[:, :4], 1.0) == 4
+:::
+
 ## Phase 4 complete
 
-You now have the mathematical toolkit that underpins machine learning: probability and expected value for decisions, distributions for modelling, sampling theory for honesty about uncertainty, linear algebra for data, and gradient descent for learning. Phase 5 builds on all of it with scikit-learn.
+You now have the mathematical toolkit that underpins machine learning: probability and expected value for decisions, distributions for modelling, sampling theory for honesty about uncertainty, maximum likelihood and Bayesian inference for fitting models and updating beliefs, hypothesis tests and experiments for telling real effects from noise, linear algebra, the SVD and PCA for data, and gradient descent for learning. Phase 5 builds on all of it with scikit-learn.

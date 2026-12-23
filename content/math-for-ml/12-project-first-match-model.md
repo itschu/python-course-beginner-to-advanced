@@ -103,7 +103,7 @@ $$
 \lambda_{\text{away}} = \text{away\_attack}_A \times \text{home\_defence}_H \times \mu_{\text{away}}
 $$
 
-One season is a small sample, so strengths are noisy: a team that got lucky looks stronger than it is, and it won't stay that lucky. A simple fix is to **shrink** each strength towards 1 (average): $s' = 1 + k(s - 1)$, with $k$ between 0 (everyone is average) and 1 (trust the data fully). Shrinkage is a form of **regularisation**, one of the most important ideas in ML.
+One season is a small sample, so strengths are noisy: a team that got lucky looks stronger than it is, and it won't stay that lucky. A simple fix is to **shrink** each strength towards 1 (average): $s' = 1 + k(s - 1)$, with $k$ between 0 (everyone is average) and 1 (trust the data fully). Shrinkage is a form of **regularisation**, one of the most important ideas in ML, and it's the same move as the partial pooling in [Bayesian inference](/learn/math-for-ml/bayesian-inference), done by hand with one $k$ for everything.
 
 :::exercise fm-lambdas Expected goals
 Write `expected_goals(strengths, home, away, mu_home, mu_away, shrink=1.0)` returning the tuple `(lambda_home, lambda_away)`. Shrink every strength with $s' = 1 + \text{shrink} \times (s - 1)$ before multiplying.
@@ -344,7 +344,7 @@ def log_loss(p, results):
 s1, s2, s3 = (df[df["Season"] == s] for s in ["2022-23", "2023-24", "2024-25"])
 
 print("Validation (train 2022-23, score 2023-24):")
-scores = {k: log_loss(predict(s1, s2, k), s2["FTR"]) for k in [1.0, 0.75, 0.5, 0.25, 0.0]}
+scores = {k: log_loss(predict(s1, s2, k), s2["FTR"]) for k in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.0]}
 for k, v in scores.items():
     print(f"  shrink {k:.2f}: log loss {v:.4f}")
 best = min(scores, key=scores.get)
@@ -359,18 +359,18 @@ print(f"  base rates:          {log_loss(base, s3['FTR']):.4f}")
 print(f"  bookmaker:           {log_loss(market, s3['FTR']):.4f}")
 ```
 
-Expect a humbling result. On validation, unshrunk strengths are much worse than base rates, and the more you shrink the better it gets: validation picks a shrinkage of **0**, which means ignoring team strengths entirely and predicting every match from league-average goal rates (plus home advantage). Each team has only 19 home and 19 away matches in a season, so its venue-specific averages are mostly noise.
+Expect a humbling result. On validation, unshrunk strengths are much worse than base rates, and shrinking helps almost all the way down: validation picks a shrinkage of **0.1**, keeping only a tenth of each team's deviation from average. That's barely more than ignoring the teams and predicting every match from league-average goal rates (plus home advantage). Each team has only 19 home and 19 away matches in a season, so its venue-specific averages are mostly noise.
 
-On the test season, a little team information (shrinkage around 0.25 to 0.5) would actually have scored slightly better. You can check, but you're **not allowed to use that**: choosing settings by looking at the test set is how backtests end up lying. Either way, the bookmaker is clearly ahead, because the market uses far more information than one season of goals. That's the starting point for Phase 6, where you'll pool more seasons, use Elo ratings and time-weighting, and add the Dixon–Coles correction.
+On the test season, more team information (a shrinkage of 0.3 or 0.4) would actually have scored slightly better. You can check, but you're **not allowed to use that**: choosing settings by looking at the test set is how backtests end up lying. The model you'd really have bet with uses 0.1, so that's the model you test. Either way, the bookmaker is clearly ahead, because the market uses far more information than one season of goals. That's the starting point for Phase 6, where you'll pool more seasons, use Elo ratings and time-weighting, and add the Dixon–Coles correction.
 
 ## Step 5: Skill or luck?
 
-Suppose you bet one unit whenever the model's expected value is above 5% (model probability × odds − 1 > 0.05). Did it make money, and could that be luck?
+Suppose you bet one unit whenever the model's expected value is above 5% (model probability × odds − 1 > 0.05), using the shrinkage that validation chose. Did it make money, and could that be luck?
 
 :::exercise fm-skill Test the betting record
 Write `value_bets(model, test, threshold)`: for each match, find the outcome with the highest model EV ($p \times \text{odds} - 1$, using `AvgH/AvgD/AvgA`). If that EV exceeds `threshold`, it's a bet. Return a DataFrame (index = match index) with columns `outcome` (`"H"`, `"D"` or `"A"`), `odds`, `fair_p` (the market's margin-free probability for that outcome) and `won` (bool).
 
-Then write `luck_p_value(bets, n_sims, seed)`: the actual profit is the sum of `odds - 1` for won bets minus 1 for lost bets. Simulate `n_sims` seasons in which each bet wins with probability `fair_p` (use `rng = np.random.default_rng(seed)` and `rng.random((n_sims, len(bets))) < fair_p`). Return the share of simulated profits **greater than or equal to** the actual profit, rounded to 3 decimals.
+Then write `luck_p_value(bets, n_sims, seed)`: the actual profit is the sum of `odds - 1` for won bets minus 1 for lost bets. Simulate `n_sims` seasons in which each bet wins with probability `fair_p` (use `rng = np.random.default_rng(seed)` and `rng.random((n_sims, len(bets))) < fair_p`). Count the simulated profits **greater than or equal to** the actual profit and return `(count + 1) / (n_sims + 1)`, rounded to 3 decimals. As in [Hypothesis testing](/learn/math-for-ml/hypothesis-testing), the `+ 1`s stop a simulation from ever reporting a p-value of exactly 0.
 
 @@starter
 import numpy as np
@@ -410,7 +410,7 @@ def luck_p_value(bets, n_sims, seed):
     actual = np.where(bets["won"], odds - 1, -1).sum()
     sims = rng.random((n_sims, len(bets))) < bets["fair_p"].to_numpy()
     profits = np.where(sims, odds - 1, -1).sum(axis=1)
-    return round(float((profits >= actual).mean()), 3)
+    return round(float(((profits >= actual).sum() + 1) / (n_sims + 1)), 3)
 
 @@tests
 import numpy as np
@@ -436,6 +436,11 @@ def test_p_value_range():
     unlucky = pd.DataFrame({"odds": [3.0] * 30, "fair_p": [1 / 3] * 30, "won": [True] * 5 + [False] * 25})
     assert luck_p_value(lucky, 5000, 0) < 0.01
     assert luck_p_value(unlucky, 5000, 0) > 0.9
+
+def test_never_zero():
+    """An extraordinary record gets the smallest possible p-value, not 0"""
+    perfect = pd.DataFrame({"odds": [5.0] * 40, "fair_p": [0.2] * 40, "won": [True] * 40})
+    assert luck_p_value(perfect, 999, 1) == 0.001
 :::
 
 ```python
@@ -451,10 +456,12 @@ def outcome_probs(lh, la):
     m = np.outer(stats.poisson(lh).pmf(g), stats.poisson(la).pmf(g))
     return np.tril(m, -1).sum(), np.trace(m), np.triu(m, 1).sum()
 
+SHRINK = 0.1                                   # the value validation chose above: never one picked on the test season
+
 mh, ma = train["FTHG"].mean(), train["FTAG"].mean()
 home = train.groupby("HomeTeam").agg(s=("FTHG", "mean"), c=("FTAG", "mean"))
 away = train.groupby("AwayTeam").agg(s=("FTAG", "mean"), c=("FTHG", "mean"))
-st = 1 + 0.5 * (pd.DataFrame({"ha": home["s"] / mh, "hd": home["c"] / ma, "aa": away["s"] / ma, "ad": away["c"] / mh}) - 1)
+st = 1 + SHRINK * (pd.DataFrame({"ha": home["s"] / mh, "hd": home["c"] / ma, "aa": away["s"] / ma, "ad": away["c"] / mh}) - 1)
 model = np.array([outcome_probs(st.loc[r.HomeTeam, "ha"] * st.loc[r.AwayTeam, "ad"] * mh,
                                 st.loc[r.AwayTeam, "aa"] * st.loc[r.HomeTeam, "hd"] * ma) for r in test.itertuples()])
 
@@ -470,17 +477,56 @@ profit = np.where(won, odds[rows, pick[bet]] - 1, -1)
 rng = np.random.default_rng(0)
 sims = np.where(rng.random((20_000, len(rows))) < fair[rows, pick[bet]], odds[rows, pick[bet]] - 1, -1).sum(axis=1)
 print(f"{bet.sum()} bets, profit {profit.sum():+.1f} units, ROI {profit.mean():+.1%}")
-print(f"p-value against fair odds: {(sims >= profit.sum()).mean():.3f}")
+print(f"p-value against fair odds: {((sims >= profit.sum()).sum() + 1) / (len(sims) + 1):.3f}")
 ```
+
+The validated model placed 277 bets and lost 17 units, an ROI of about −6%, and the p-value of 0.54 says a record like this is entirely ordinary for someone with no edge at all. That's the honest result.
+
+### A what-if, for the write-up only
+
+How much does that result depend on the setting? The next cell reruns the betting on the test season for other shrinkage values. This is **not** a way to choose the setting: you've already chosen, on validation, and the test season has been used. It's a check on how fragile the conclusion is:
+
+```python
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+df = pd.read_csv("data/matches.csv")
+train, test = df[df["Season"] == "2023-24"], df[df["Season"] == "2024-25"]
+odds = test[["AvgH", "AvgD", "AvgA"]].to_numpy()
+mh, ma = train["FTHG"].mean(), train["FTAG"].mean()
+home = train.groupby("HomeTeam").agg(s=("FTHG", "mean"), c=("FTAG", "mean"))
+away = train.groupby("AwayTeam").agg(s=("FTAG", "mean"), c=("FTHG", "mean"))
+raw = pd.DataFrame({"ha": home["s"] / mh, "hd": home["c"] / ma, "aa": away["s"] / ma, "ad": away["c"] / mh})
+
+def outcome_probs(lh, la):
+    g = np.arange(11)
+    m = np.outer(stats.poisson(lh).pmf(g), stats.poisson(la).pmf(g))
+    return np.tril(m, -1).sum(), np.trace(m), np.triu(m, 1).sum()
+
+for shrink in [0.0, 0.1, 0.2, 0.3, 0.5]:
+    st = 1 + shrink * (raw - 1)
+    model = np.array([outcome_probs(st.loc[r.HomeTeam, "ha"] * st.loc[r.AwayTeam, "ad"] * mh,
+                                    st.loc[r.AwayTeam, "aa"] * st.loc[r.HomeTeam, "hd"] * ma) for r in test.itertuples()])
+    ev = model * odds - 1
+    bet = ev.max(axis=1) > 0.05
+    pick = ev.argmax(axis=1)[bet]
+    won = np.array(["H", "D", "A"])[pick] == test["FTR"].to_numpy()[bet]
+    profit = np.where(won, odds[bet, pick] - 1, -1)
+    label = "  <- chosen on validation" if shrink == 0.1 else ""
+    print(f"shrink {shrink:.1f}: {bet.sum()} bets, ROI {profit.mean():+.1%}{label}")
+```
+
+The ROI swings from a loss of about 6% to a gain of about 4% as one setting moves between values that are all reasonable. If you had tried a few settings on the test season and reported the best, you'd have "found" a profitable model that is nothing of the sort. That fragility is itself one of the most useful findings to report.
 
 ## Step 6: Write it up
 
 In a short report, answer:
 
-1. Which shrinkage did validation choose, why does shrinkage help, and why might a shrinkage of 0 win with only one season of data?
+1. Which shrinkage did validation choose, why does shrinkage help, and why is so much shrinkage needed with only one season of data?
 2. How did the model compare with base rates and the bookmaker on the test season?
-3. What did the value-betting record look like, and what does its p-value say?
-4. What would you try next? (Hints: more seasons of data, weighting recent matches more, Elo ratings, a correction for low-scoring draws.)
+3. What did the value-betting record look like, what does its p-value say, and how fragile is it (the what-if above)?
+4. What would you try next? (Hints: more seasons of data, weighting recent matches more, Elo ratings, a correction for low-scoring draws, and estimating a separate shrinkage for each kind of strength from the data, as partial pooling does in [Bayesian inference](/learn/math-for-ml/bayesian-inference). Choose any of these on validation, never on the test season.)
 
 :::tip The real lesson
 A simple, sensible model built with real maths still loses to the market. That isn't failure: it's the most valuable finding in the project. It tells you exactly how high the bar is, and it means that if you ever *do* beat the market in a backtest, your first assumption should be that you've made a mistake (leakage, overfitting, multiple testing) until you've proven otherwise.

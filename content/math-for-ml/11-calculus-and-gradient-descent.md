@@ -1,11 +1,11 @@
 ---
 title: Derivatives and gradient descent
-summary: Derivatives as slopes, gradients, the chain rule, and gradient descent, the algorithm that trains almost every ML model. You'll fit linear and logistic regression with it from scratch.
+summary: Derivatives as slopes, partial derivatives worked by hand, gradients, the chain rule, convexity, and gradient descent in its full-batch, mini-batch and momentum forms. You'll fit linear and logistic regression with it from scratch, with a numerically stable log loss.
 minutes: 60
 kind: lesson
 ---
 
-Training a model means finding the parameters that make its **loss** (its error) as small as possible. For most models there's no formula like the normal equation, so we search: start somewhere, work out which direction is downhill, take a small step, repeat. That's **gradient descent**, and it trains everything from logistic regression to GPT.
+Training a model means finding the parameters that make its **loss** (its error) as small as possible. For most models there's no formula like least squares, so we search: start somewhere, work out which direction is downhill, take a small step, repeat. That's **gradient descent**, and with its variants it trains logistic regression, every neural network from a two-layer classifier to GPT, and the boosted trees of Phase 5 (which take gradient steps in a cleverer space). Not every model uses it: decision trees and random forests are grown by searching over splits, and least squares has its direct solution.
 
 ## Derivatives are slopes
 
@@ -37,6 +37,45 @@ A few derivative rules you'll see in ML papers:
 | $\ln x$ | $1/x$ |
 | $\sigma(x) = 1/(1+e^{-x})$ | $\sigma(x)(1 - \sigma(x))$ |
 | $f(g(x))$ (chain rule) | $f'(g(x)) \cdot g'(x)$ |
+
+### Partial derivatives, worked by hand
+
+A loss usually depends on several parameters. A **partial derivative** is the slope with respect to one of them while the others are held fixed. Take a straight line $\hat y = a + bx$ and its mean squared error over $n$ points:
+
+$$
+L(a, b) = \frac{1}{n}\sum_i (a + b x_i - y_i)^2
+$$
+
+Treat $b$ as a constant and differentiate with respect to $a$, using the chain rule on each squared term (the inside, $a + bx_i - y_i$, has derivative 1 with respect to $a$):
+
+$$
+\frac{\partial L}{\partial a} = \frac{1}{n}\sum_i 2(a + b x_i - y_i) \cdot 1 = 2\,\overline{e}
+$$
+
+where $e_i = a + bx_i - y_i$ is the error. With respect to $b$, the inside has derivative $x_i$:
+
+$$
+\frac{\partial L}{\partial b} = \frac{1}{n}\sum_i 2(a + b x_i - y_i)\,x_i = 2\,\overline{e\,x}
+$$
+
+Always check a hand-derived gradient numerically before trusting it. It's how every deep learning library's authors test their gradients:
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+x = rng.uniform(0, 10, 50)
+y = 3 + 2 * x + rng.normal(0, 1, 50)
+
+def loss(a, b):
+    return np.mean((a + b * x - y) ** 2)
+
+a, b, h = 1.0, 0.5, 1e-6
+err = a + b * x - y
+print(f"by hand:   dL/da = {2 * err.mean():.5f}, dL/db = {2 * (err * x).mean():.5f}")
+print(f"numerical: dL/da = {(loss(a + h, b) - loss(a - h, b)) / (2 * h):.5f}, "
+      f"dL/db = {(loss(a, b + h) - loss(a, b - h)) / (2 * h):.5f}")
+```
 
 ## Gradient descent in one dimension
 
@@ -119,12 +158,34 @@ for epoch in range(300):
     if epoch % 75 == 0:
         print(f"epoch {epoch:>3}: MSE {np.mean(residuals ** 2):,.1f}")
 
-exact = np.linalg.solve(X.T @ X, X.T @ y)
+exact = np.linalg.lstsq(X, y, rcond=None)[0]
 print("gradient descent:", w.round(2))
-print("normal equation: ", exact.round(2))
+print("least squares:   ", exact.round(2))
 ```
 
 Same answer, found by walking downhill. Without standardising, features on very different scales make the loss surface a long, thin valley, and gradient descent zig-zags painfully (try removing that line).
+
+### Convexity: when downhill always leads to the bottom
+
+The squared error of a linear model is **convex**: shaped like a bowl, with a single minimum and no false bottoms. Gradient descent with a sensible learning rate is guaranteed to reach it from anywhere. Log loss for logistic regression is convex too. Neural networks' losses are not: they have many valleys, and where you end up depends on where you start:
+
+```python
+import numpy as np
+
+def f(x):
+    return x ** 4 - 3 * x ** 2 + x          # two valleys: a deep one and a shallow one
+
+def f_prime(x):
+    return 4 * x ** 3 - 6 * x + 1
+
+for start in [-2.0, 2.0]:
+    x = start
+    for _ in range(200):
+        x -= 0.01 * f_prime(x)
+    print(f"start {start:+.0f}: ends at x = {x:+.3f}, f(x) = {f(x):+.3f}")
+```
+
+Starting on the right, gradient descent settles in the shallow valley and never finds the deeper one. That's why neural network training uses random restarts, careful initialisation and noisy gradients. In practice, for large networks, most valleys turn out to be nearly as good as each other, which is part of why deep learning works at all.
 
 ## Logistic regression from scratch
 
@@ -152,21 +213,86 @@ X_raw = houses[["size_sqm", "distance_km", "age_years"]].to_numpy(float)
 X = np.column_stack([np.ones(len(y)), (X_raw - X_raw.mean(axis=0)) / X_raw.std(axis=0)])
 
 def sigmoid(z):
-    return 1 / (1 + np.exp(-z))
+    return np.exp(-np.logaddexp(0, -z))          # 1 / (1 + e^-z), without overflow for large |z|
 
 w = np.zeros(X.shape[1])
 for step in range(2000):
     p = sigmoid(X @ w)
     w -= 0.5 * X.T @ (p - y) / len(y)
 
-p = sigmoid(X @ w)
-log_loss = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+z = X @ w
+p = sigmoid(z)
+log_loss = np.mean(np.logaddexp(0, z) - y * z)    # log loss computed from z: never log(0)
 accuracy = ((p > 0.5) == y).mean()
 print("weights (intercept, size, distance, age):", w.round(2))
 print(f"log loss {log_loss:.3f} (a coin-flip model scores {np.log(2):.3f}), accuracy {accuracy:.1%}")
 ```
 
-That's a complete logistic regression, the most important baseline model in this course, in about ten lines. In Phase 5 you'll use scikit-learn's version, which adds regularisation and better optimisers.
+That's a complete logistic regression, the most important baseline model in this course, in about ten lines. In Phase 5 you'll use scikit-learn's version, which adds regularisation and better optimisers. [Maximum likelihood](/learn/math-for-ml/maximum-likelihood) explains where log loss comes from.
+
+### Computing it without overflow
+
+The textbook formulas break on a computer at the extremes. `np.exp(-z)` overflows to infinity once $z$ is below about −709, with a `RuntimeWarning`; and once a probability rounds to exactly 0 or 1, $\ln p$ or $\ln(1 - p)$ is $-\infty$, so one confident mistake makes the whole loss infinite. Both happen in practice with large weights or unscaled features. The fix is to work with $z$ (the **logit**) instead of $p$ wherever you can:
+
+$$
+-\big[y \ln p + (1 - y)\ln(1 - p)\big] = \ln(1 + e^{z}) - y z
+$$
+
+and `np.logaddexp(0, z)` computes $\ln(1 + e^z)$ without ever forming a huge number. For the same reason, NumPy has `np.log1p(x)` for $\ln(1 + x)$ when $x$ is tiny (where `np.log(1 + x)` would lose most of its digits) and `np.expm1`; SciPy has `scipy.special.expit` (a stable sigmoid) and `scipy.special.log_expit`.
+
+```python
+import numpy as np
+from scipy import special
+
+for z in [-800.0, -30.0, 0.0, 30.0]:
+    p = special.expit(z)                                     # a stable sigmoid
+    with np.errstate(divide="ignore"):                       # silence the log(0) warning to show the result
+        from_p = -np.log(p)                                  # log loss when y = 1, from the probability
+    from_z = np.logaddexp(0, z) - z                          # the same loss, from z
+    print(f"z = {z:>6}: p = {p:.3g}, loss from p = {from_p:.4g}, loss from z = {from_z:.4g}")
+
+x = 1e-12
+print(f"log(1 + x) = {np.log(1 + x):.6e}, log1p(x) = {np.log1p(x):.6e}  (true value: 1e-12 minus a tiny bit)")
+```
+
+The probability-based loss says "infinitely wrong" for $z = -800$; the logit-based one says 800, which is the honest answer and still has a usable gradient. Every serious library computes losses from logits for this reason, which is why PyTorch's `BCEWithLogitsLoss` exists alongside `BCELoss`.
+
+## Mini-batches, stochastic gradient descent and momentum
+
+Each step above used every row to compute the gradient: **full-batch** gradient descent. With millions of rows that's expensive, and it isn't necessary. A gradient computed on a random **mini-batch** of, say, 32 rows is a noisy but unbiased estimate of the full one, and it's thousands of times cheaper. **Stochastic gradient descent** (SGD) takes many cheap, noisy steps instead of a few expensive, exact ones. One pass through the shuffled data is an **epoch**.
+
+```python
+import numpy as np
+import pandas as pd
+
+houses = pd.read_csv("data/houses.csv")
+X_raw = houses[["size_sqm", "age_years", "distance_km"]].to_numpy(float)
+X = np.column_stack([np.ones(len(X_raw)), (X_raw - X_raw.mean(axis=0)) / X_raw.std(axis=0)])
+y = houses["price"].to_numpy(float) / 1000
+exact = np.linalg.lstsq(X, y, rcond=None)[0]
+
+rng = np.random.default_rng(0)
+w = np.zeros(X.shape[1])
+batch, lr = 32, 0.05
+for epoch in range(20):
+    order = rng.permutation(len(y))                       # shuffle every epoch
+    for start in range(0, len(y), batch):
+        rows = order[start:start + batch]
+        err = X[rows] @ w - y[rows]
+        w -= lr * 2 * X[rows].T @ err / len(rows)
+    if epoch in (0, 4, 19):
+        print(f"epoch {epoch + 1:>2}: MSE {np.mean((X @ w - y) ** 2):,.1f}")
+print(f"best possible MSE {np.mean((X @ exact - y) ** 2):,.1f}; weights {w.round(1)} v exact {exact.round(1)}")
+
+w_full = np.zeros(X.shape[1])
+for step in range(5):                                         # the same compute as five epochs of mini-batches
+    w_full -= lr * 2 * X.T @ (X @ w_full - y) / len(y)
+print(f"full-batch, 5 steps: MSE {np.mean((X @ w_full - y) ** 2):,.1f}")
+```
+
+Five epochs of mini-batches get SGD within a fraction of a percent of the best possible MSE. Five full-batch steps cost the same compute and are still far from it, because each one is a single small step. The noise means SGD never settles exactly: it jitters around the minimum, which is why training schedules **reduce the learning rate** over time. The noise also helps on non-convex losses, shaking the weights out of shallow valleys.
+
+**Momentum** adds a running average of recent gradients to each step, like a ball rolling downhill that keeps its speed: $\mathbf{v} \leftarrow \beta\mathbf{v} + \nabla L$, then $\mathbf{w} \leftarrow \mathbf{w} - \eta\mathbf{v}$, with $\beta$ typically 0.9. In a long, thin valley the gradient's zig-zag across the valley cancels out in the average while its steady component along the valley floor builds up, so momentum moves much faster towards the minimum. **Adam**, the default optimiser for neural networks, combines momentum with a separate, automatically adapted step size for each parameter. You'll use both in Phase 7.
 
 ## The chain rule and backpropagation
 
@@ -316,6 +442,70 @@ def test_fit():
     assert log_loss(y, p) < 0.35
 :::
 
+:::exercise calc-minibatch Mini-batch gradient descent
+Write `minibatch_sgd(X, y, lr, batch_size, epochs, seed)` for linear regression with mean squared error. `X` already includes a column of ones. Start from zero weights and `rng = np.random.default_rng(seed)`. For each epoch, shuffle the row order with `rng.permutation(len(y))`, then walk through it in consecutive slices of `batch_size` rows (the last slice may be smaller). For each slice, update `w -= lr * 2 * Xb.T @ (Xb @ w - yb) / len(yb)`. Return the final weights.
+
+@@starter
+import numpy as np
+
+def minibatch_sgd(X, y, lr, batch_size, epochs, seed):
+    return np.zeros(X.shape[1])
+
+@@solution
+import numpy as np
+
+def minibatch_sgd(X, y, lr, batch_size, epochs, seed):
+    rng = np.random.default_rng(seed)
+    w = np.zeros(X.shape[1])
+    for _ in range(epochs):
+        order = rng.permutation(len(y))
+        for start in range(0, len(y), batch_size):
+            rows = order[start:start + batch_size]
+            Xb, yb = X[rows], y[rows]
+            w -= lr * 2 * Xb.T @ (Xb @ w - yb) / len(yb)
+    return w
+
+@@tests
+import numpy as np
+
+def data():
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 1, (500, 2))
+    X = np.column_stack([np.ones(500), x])
+    return X, X @ np.array([1.0, 2.0, -3.0]) + rng.normal(0, 0.5, 500)
+
+def test_close_to_least_squares():
+    """A few epochs get close to the least-squares answer"""
+    X, y = data()
+    w = minibatch_sgd(X, y, 0.02, 16, 10, 1)
+    assert np.allclose(w, np.linalg.lstsq(X, y, rcond=None)[0], atol=0.1), w
+
+def test_full_batch_is_gradient_descent():
+    """A batch as big as the data is ordinary gradient descent"""
+    X, y = data()
+    w = minibatch_sgd(X, y, 0.1, len(y), 3, 2)
+    ref = np.zeros(3)
+    for _ in range(3):
+        ref -= 0.1 * 2 * X.T @ (X @ ref - y) / len(y)
+    assert np.allclose(w, ref)
+
+def test_reproducible_and_uneven_batches():
+    """Same seed, same answer; a last batch smaller than the rest is used, not dropped"""
+    X, y = data()
+    a = minibatch_sgd(X[:50], y[:50], 0.05, 16, 2, 3)
+    assert np.allclose(a, minibatch_sgd(X[:50], y[:50], 0.05, 16, 2, 3))
+    rng, ref = np.random.default_rng(3), np.zeros(3)
+    for _ in range(2):
+        order = rng.permutation(50)
+        for start in range(0, 50, 16):
+            r = order[start:start + 16]
+            ref -= 0.05 * 2 * X[r].T @ (X[r] @ ref - y[r]) / len(r)
+    assert np.allclose(a, ref)
+
+@@hint
+`range(0, len(y), batch_size)` gives each slice's start; `order[start:start + batch_size]` is safe at the end.
+:::
+
 :::quiz calc-quiz Quick check
 ? At a minimum of a smooth function, the derivative is:
 - [x] Zero
@@ -334,6 +524,18 @@ def test_fit():
 - [ ] Raise the learning rate
 - [ ] Train for more steps
 > Too-large steps overshoot the minimum.
+
+? Gradient descent on a neural network's loss ends in a different place from each random start. Why can't that happen for linear regression's squared error?
+- [x] The squared error of a linear model is convex: one bowl, one minimum
+- [ ] Linear regression uses a smaller learning rate
+- [ ] Neural networks use mini-batches
+> Non-convex losses have many valleys; convex ones have a single bottom that every downhill path reaches.
+
+? Why compute log loss from the logit z with `np.logaddexp(0, z) - y * z` rather than from p?
+- [x] Once p rounds to exactly 0 or 1, log(p) is infinite; the logit form stays finite and accurate
+- [ ] It's faster but gives a different answer
+- [ ] Logits are always between 0 and 1
+> It's the same quantity, computed without the rounding that breaks the textbook formula at the extremes.
 
 ? Why standardise features before gradient descent?
 - [x] Features on similar scales make the loss surface rounder, so gradient descent converges much faster

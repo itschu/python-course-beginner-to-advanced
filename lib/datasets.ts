@@ -190,4 +190,12 @@ export const datasets: Dataset[] = [
     columns: "date, reference, amount_pence",
     synthetic: true,
   },
+  {
+    file: "ab_checkout.csv",
+    title: "Checkout A/B test",
+    description:
+      "A fictional online shop's four-week test of a new one-page checkout (March 2026): one row per user who reached the basket, with their randomly assigned variant, device, whether they were new, what they spent in the 90 days before, whether they bought within 7 days and for how much, and whether they saw a payment error. For the A/B testing lesson: sample sizes, guardrails, peeking, CUPED and novelty effects.",
+    columns: "user_id, first_seen, variant, device, new_customer, pre_spend_pence, converted, revenue_pence, payment_error",
+    synthetic: true,
+  },
 ];

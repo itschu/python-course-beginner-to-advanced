@@ -1,6 +1,6 @@
 ---
 title: Linear algebra for machine learning
-summary: Vectors, dot products, matrices and matrix multiplication, seen as the language of datasets and linear models. Then solve linear regression in one line.
+summary: Vectors, dot products, matrices and matrix multiplication, seen as the language of datasets and linear models. Then fit linear regression with least squares, see it as a projection, and learn why rank and conditioning decide how to compute it.
 minutes: 55
 kind: lesson
 ---
@@ -126,13 +126,9 @@ b = np.array([5.0, 10.0])
 print(np.linalg.solve(A, b))
 ```
 
-## Linear regression in one line
+## Linear regression with least squares
 
-Here's the payoff. Linear regression finds the weights $\mathbf{w}$ that minimise the squared error between predictions $X\mathbf{w}$ and targets $\mathbf{y}$. Linear algebra gives the answer in closed form, the **normal equation**:
-
-$$
-\mathbf{w} = (X^\top X)^{-1} X^\top \mathbf{y}
-$$
+Here's the payoff. Linear regression finds the weights $\mathbf{w}$ that minimise the squared error $\lVert \mathbf{y} - X\mathbf{w} \rVert^2$ between predictions and targets. NumPy's `np.linalg.lstsq` ("least squares") solves exactly that problem:
 
 ```python
 import numpy as np
@@ -144,16 +140,93 @@ X = houses[features].to_numpy(dtype=float)
 X = np.column_stack([np.ones(len(X)), X])          # a column of 1s gives the intercept
 y = houses["price"].to_numpy(dtype=float)
 
-w = np.linalg.solve(X.T @ X, X.T @ y)              # solve the normal equation
+w, _, rank, singular_values = np.linalg.lstsq(X, y, rcond=None)
 for name, value in zip(["intercept"] + features, w):
     print(f"{name:>12}: {value:>10,.0f}")
 
 predictions = X @ w
 rmse = np.sqrt(np.mean((y - predictions) ** 2))
-print(f"typical error (RMSE): £{rmse:,.0f}")
+print(f"typical error (RMSE): £{rmse:,.0f}; rank of X: {rank} of {X.shape[1]} columns")
 ```
 
-Each weight is "£ per unit of that feature, holding the others fixed". You've just fitted a machine learning model with nothing but matrix algebra. In Phase 5, scikit-learn does this (and much more) for you, but now you know what it's doing.
+Each weight is "£ per unit of that feature, holding the others fixed". You've just fitted a machine learning model with nothing but matrix algebra. scikit-learn's `LinearRegression` does the same thing: for ordinary dense data it calls SciPy's least-squares solver.
+
+### The geometry: projection
+
+$X\mathbf{w}$ can only reach the vectors you can build by combining the columns of $X$, called its **column space**. Least squares picks the point in that space closest to $\mathbf{y}$: the **projection** of $\mathbf{y}$ onto it. The residual $\mathbf{y} - X\mathbf{w}$ is then **perpendicular** to every column, which you can check:
+
+```python
+import numpy as np
+import pandas as pd
+
+houses = pd.read_csv("data/houses.csv")
+X = np.column_stack([np.ones(len(houses)), houses[["size_sqm", "age_years", "distance_km"]]])
+y = houses["price"].to_numpy(float)
+w = np.linalg.lstsq(X, y, rcond=None)[0]
+residuals = y - X @ w
+
+print(f"X^T (y - Xw), relative to the size of each term: at most {np.max(np.abs(X.T @ residuals) / (np.abs(X).T @ np.abs(residuals))):.1e}")
+print(f"mean residual: {residuals.mean():.2e} (zero, thanks to the intercept column)")
+```
+
+Setting $X^\top(\mathbf{y} - X\mathbf{w}) = 0$ and rearranging gives the famous **normal equation**:
+
+$$
+X^\top X\,\mathbf{w} = X^\top \mathbf{y} \qquad\Rightarrow\qquad \mathbf{w} = (X^\top X)^{-1} X^\top \mathbf{y}
+$$
+
+It's the right *formula*, and you'll see it in every textbook. It's the wrong *method* for computing the answer.
+
+### Why not solve the normal equation?
+
+Two reasons. First, forming $X^\top X$ **squares the condition number** of the problem, a measure of how much rounding errors get amplified ([Eigenvectors, SVD and PCA](/learn/math-for-ml/eigenvectors-svd-and-pca) explains it). Problems that are a little delicate become badly so. A calibration engineer fits a degree-10 polynomial to a sensor's response curve; here the true coefficients are all exactly 1 and there's no noise at all:
+
+```python
+import numpy as np
+
+x = np.linspace(0, 1, 200)
+X = np.vander(x, 11, increasing=True)             # columns 1, x, x², ..., x¹⁰
+w_true = np.ones(11)
+y = X @ w_true
+
+w_normal = np.linalg.solve(X.T @ X, X.T @ y)
+w_lstsq = np.linalg.lstsq(X, y, rcond=None)[0]
+print(f"condition number: X {np.linalg.cond(X):.1e}, X^T X {np.linalg.cond(X.T @ X):.1e}")
+print(f"largest coefficient error: normal equation {np.abs(w_normal - w_true).max():.1e}, lstsq {np.abs(w_lstsq - w_true).max():.1e}")
+```
+
+Same data, same model: the normal equation loses about seven digits of accuracy that `lstsq` keeps. Second, when columns are **linearly dependent** (one is a combination of others, such as a price in pounds next to the same price in pence, or dummy columns for every category plus an intercept), $X^\top X$ has no inverse at all:
+
+```python
+import numpy as np
+
+X = np.column_stack([np.ones(5), [1, 2, 3, 4, 5.0], [100, 200, 300, 400, 500.0]])   # third column = 100 x second
+y = np.array([3.1, 4.9, 7.2, 8.8, 11.1])
+try:
+    np.linalg.solve(X.T @ X, X.T @ y)
+except np.linalg.LinAlgError as e:
+    print("normal equation:", e)
+w, _, rank, _ = np.linalg.lstsq(X, y, rcond=None)
+print(f"lstsq: rank {rank} of {X.shape[1]} columns, weights {w.round(4)}")
+```
+
+The **rank** of a matrix is the number of genuinely independent columns. Here it's 2, not 3: the data can't tell the second and third columns apart. `lstsq` still returns an answer (the one with the smallest weights) and reports the rank, so you can notice and drop the redundant column. Internally it uses the SVD; another stable method is the **QR decomposition**, $X = QR$ with $Q$ having perpendicular unit columns and $R$ upper triangular, which turns the problem into the easy triangular system $R\mathbf{w} = Q^\top\mathbf{y}$:
+
+```python
+import numpy as np
+import pandas as pd
+
+houses = pd.read_csv("data/houses.csv")
+X = np.column_stack([np.ones(len(houses)), houses[["size_sqm", "age_years", "distance_km"]]])
+y = houses["price"].to_numpy(float)
+
+Q, R = np.linalg.qr(X)
+w_qr = np.linalg.solve(R, Q.T @ y)                # R is triangular, so this is cheap and stable
+print("QR:   ", w_qr.round(2))
+print("lstsq:", np.linalg.lstsq(X, y, rcond=None)[0].round(2))
+```
+
+The rule of thumb: use `np.linalg.lstsq` (or scikit-learn) to fit, keep the normal equation for understanding.
 
 ## Practice
 
@@ -197,22 +270,24 @@ def test_no_loops():
     assert "@" in source and "for " not in source
 :::
 
-:::exercise la-normal Solve the normal equation
-Write `fit_linear(X, y)` that adds a column of ones to `X` (for the intercept), solves the normal equation with `np.linalg.solve`, and returns a tuple `(intercept, weights)` where `weights` is a NumPy array.
+:::exercise la-normal Fit with least squares
+Write `fit_linear(X, y)` that adds a column of ones to `X` (for the intercept), fits the weights with `np.linalg.lstsq(..., rcond=None)`, and returns a tuple `(intercept, weights, rank)` where `weights` is a NumPy array and `rank` is the rank `lstsq` reports for the design matrix (including the column of ones).
 
 @@starter
 import numpy as np
 
 def fit_linear(X, y):
-    return 0.0, np.zeros(X.shape[1])
+    Xb = np.column_stack([np.ones(len(X)), X])
+    w = np.linalg.solve(Xb.T @ Xb, Xb.T @ y)
+    return w[0], w[1:], Xb.shape[1]
 
 @@solution
 import numpy as np
 
 def fit_linear(X, y):
     Xb = np.column_stack([np.ones(len(X)), X])
-    w = np.linalg.solve(Xb.T @ Xb, Xb.T @ y)
-    return w[0], w[1:]
+    w, _, rank, _ = np.linalg.lstsq(Xb, y, rcond=None)
+    return w[0], w[1:], int(rank)
 
 @@tests
 import numpy as np
@@ -221,18 +296,36 @@ import pandas as pd
 def test_exact_line():
     """Recovers y = 3 + 2x exactly"""
     X = np.array([[0.0], [1.0], [2.0], [3.0]])
-    y = 3 + 2 * X[:, 0]
-    b, w = fit_linear(X, y)
-    assert np.isclose(b, 3) and np.allclose(w, [2])
+    b, w, rank = fit_linear(X, 3 + 2 * X[:, 0])
+    assert np.isclose(b, 3) and np.allclose(w, [2]) and rank == 2
 
-def test_matches_lstsq():
-    """Matches NumPy's least squares on the houses data"""
+def test_houses():
+    """Matches scikit-learn on the houses data"""
+    from sklearn.linear_model import LinearRegression
     houses = pd.read_csv("data/houses.csv")
     X = houses[["size_sqm", "age_years", "distance_km"]].to_numpy(float)
     y = houses["price"].to_numpy(float)
-    b, w = fit_linear(X, y)
-    ref = np.linalg.lstsq(np.column_stack([np.ones(len(X)), X]), y, rcond=None)[0]
-    assert np.isclose(b, ref[0]) and np.allclose(w, ref[1:])
+    b, w, rank = fit_linear(X, y)
+    ref = LinearRegression().fit(X, y)
+    assert np.isclose(b, ref.intercept_) and np.allclose(w, ref.coef_) and rank == 4
+
+def test_duplicate_column():
+    """A duplicated feature doesn't crash, and the rank reveals it"""
+    x = np.arange(10.0)
+    X = np.column_stack([x, 2 * x])
+    b, w, rank = fit_linear(X, 1 + 3 * x)
+    assert rank == 2, "the two columns carry the same information"
+    assert np.allclose(b + np.column_stack([x, 2 * x]) @ w, 1 + 3 * x)
+
+def test_ill_conditioned():
+    """Accurate on a delicate polynomial fit, where the normal equation is not"""
+    x = np.linspace(0, 1, 200)
+    X = np.vander(x, 11, increasing=True)[:, 1:]
+    b, w, _ = fit_linear(X, X @ np.ones(10) + 1)
+    assert abs(b - 1) < 1e-6 and np.abs(w - 1).max() < 1e-6, np.abs(w - 1).max()
+
+@@hint
+`np.linalg.lstsq` returns four things: the weights, the residual sum of squares, the rank and the singular values.
 :::
 
 :::exercise la-nearest Nearest neighbours
@@ -283,9 +376,15 @@ def test_k_one():
 - [ ] They're identical in length
 > Cosine similarity ignores length and measures direction.
 
-? Why add a column of ones to X before solving the normal equation?
+? Why add a column of ones to X before fitting a linear regression?
 - [x] Its weight becomes the intercept (bias)
 - [ ] To avoid dividing by zero
 - [ ] It's required by NumPy
 > Without it, the fitted line is forced through the origin.
+
+? Why use `np.linalg.lstsq` rather than solving the normal equation `X.T @ X @ w = X.T @ y`?
+- [x] Forming `X.T @ X` squares the condition number, losing accuracy, and fails outright when columns are dependent
+- [ ] The normal equation gives a different answer in exact arithmetic
+- [ ] lstsq is the only way to include an intercept
+> Both target the same answer; lstsq gets there stably, through the SVD.
 :::
