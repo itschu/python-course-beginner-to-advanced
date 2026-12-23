@@ -39,7 +39,7 @@ A good test has three parts, often called **Arrange, Act, Assert**: set up the i
 
 ## pytest
 
-[pytest](https://docs.pytest.org/) is the standard Python test runner. It finds files named `test_*.py`, runs every function named `test_*` inside them, and reports the results. Locally:
+[pytest](https://docs.pytest.org/) is the standard Python test runner. It finds files named `test_*.py` or `*_test.py`, runs every function named `test_*` inside them (and every `test_*` method of classes named `Test*`), and reports the results. Locally:
 
 ```bash
 uv add --dev pytest
@@ -99,7 +99,7 @@ Read the failure report: pytest shows the values on both sides of the failing `a
 
 ## The pytest toolkit
 
-**`pytest.approx`** compares floats with a tolerance. Remember, never compare floats with `==`:
+**`pytest.approx`** compares floats with a tolerance. Use it whenever the expected value is the result of float arithmetic, which is only approximately right: `0.1 + 0.2 == 0.3` is `False`. (Exact comparisons are fine when the result is exact, like `1 / 2.0 == 0.5`.)
 
 ```python static
 assert 0.1 + 0.2 == pytest.approx(0.3)
@@ -367,12 +367,12 @@ def test_catch_swapped():
 
 :::quiz testing-quiz Quick check
 ? How does pytest find tests?
-- [x] Functions named `test_*` in files named `test_*.py`
+- [x] Functions named `test_*` in files named `test_*.py` (or `*_test.py`)
 - [ ] Any function with an assert in it
 - [ ] You list them in a config file
 > It's convention over configuration.
 
-? Why use `pytest.approx` for floats?
+? Why use `pytest.approx` for floats computed by arithmetic?
 - [x] Floats are approximate, so exact `==` can fail on tiny rounding differences
 - [ ] It makes tests run faster
 - [ ] It's required by pytest

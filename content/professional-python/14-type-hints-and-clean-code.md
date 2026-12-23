@@ -86,23 +86,149 @@ def result(match: Match) -> Result:
 print(result(Match("Ashford City", "Bramley Rovers", 1, 1)))
 ```
 
-A `Protocol` describes "anything with these methods", without inheritance. It's how type checkers understand duck typing:
+A `Protocol` describes "anything with these methods", without inheritance. It's how type checkers understand duck typing. A shop's checkout talks to several payment providers, each through a small **adapter** class; the checkout only cares that each one can charge:
 
 ```python
 from typing import Protocol
 
-class Predictor(Protocol):
-    def predict_proba(self, home: str, away: str) -> float: ...
+class PaymentGateway(Protocol):
+    def charge(self, amount_pence: int, token: str) -> str: ...
 
-class AlwaysHalf:
-    def predict_proba(self, home: str, away: str) -> float:
-        return 0.5
+class CardAdapter:
+    def charge(self, amount_pence: int, token: str) -> str:
+        return f"card-tx-{token}-{amount_pence}"
 
-def evaluate(model: Predictor) -> float:
-    return model.predict_proba("A", "B")
+class WalletAdapter:
+    def charge(self, amount_pence: int, token: str) -> str:
+        return f"wallet-tx-{token}-{amount_pence}"
 
-print(evaluate(AlwaysHalf()))     # AlwaysHalf never mentions Predictor, but fits it
+def checkout(gateway: PaymentGateway, total_pence: int, token: str) -> str:
+    return gateway.charge(total_pence, token)
+
+print(checkout(CardAdapter(), 2_499, "tok_1"))     # neither adapter mentions PaymentGateway,
+print(checkout(WalletAdapter(), 2_499, "tok_2"))   # but both fit it
 ```
+
+The adapters could come from different teams, or wrap third-party SDKs, without inheriting from anything of yours. A type checker still confirms that each has a `charge` method with the right signature. (An abstract base class does a similar job with inheritance; [The Python object model](/learn/professional-python/the-python-object-model) compares the two.)
+
+### Narrowing
+
+When a value's type is a union like `str | None`, a type checker won't let you use it as a `str` until you've ruled out `None`. Checks like `is None`, `isinstance` and early returns **narrow** the type for the code that follows:
+
+```python
+def label(code: str | None) -> str:
+    if code is None:
+        return "unknown"
+    return code.upper()             # here the checker knows code is a str
+
+def total_weight(item: int | list[int]) -> int:
+    if isinstance(item, int):
+        return item                 # int here
+    return sum(item)                # list[int] here
+
+print(label(None), label("gb"), total_weight(5), total_weight([1, 2, 3]))
+```
+
+Forget the check, and mypy reports the bug before anyone runs the code:
+
+```text
+error: Item "None" of "str | None" has no attribute "upper"  [union-attr]
+error: Incompatible return value type (got "int | None", expected "int")  [return-value]
+```
+
+The second one came from `return rates.get(region)` in a function declared to return `int`: `dict.get` returns `None` for a missing key, and the checker noticed that nobody handled it.
+
+### TypedDict: dicts with a known shape
+
+JSON from an API arrives as dicts. A `TypedDict` gives those dicts a checked shape, without converting them to objects:
+
+```python
+from typing import NotRequired, TypedDict
+
+class OrderLine(TypedDict):
+    sku: str
+    quantity: int
+    unit_pence: int
+    discount_pence: NotRequired[int]       # may be missing
+
+def line_total(line: OrderLine) -> int:
+    return line["quantity"] * line["unit_pence"] - line.get("discount_pence", 0)
+
+line: OrderLine = {"sku": "MUG-01", "quantity": 2, "unit_pence": 899}
+print(line_total(line), line_total({"sku": "TEA-12", "quantity": 1, "unit_pence": 450, "discount_pence": 50}))
+print(sorted(OrderLine.__required_keys__), sorted(OrderLine.__optional_keys__))
+```
+
+At runtime it's an ordinary dict; the checker catches a misspelt key (`line["quantiy"]`) or a missing required one. For data you need to *validate* at runtime (untrusted input), use Pydantic, which Phase 8 covers.
+
+### Generics: one function, many types
+
+`def first(items: list[int]) -> int` works only for ints, but the logic works for any list. A **type parameter** says "whatever type goes in, the same type comes out". Since Python 3.12 the syntax is square brackets after the name:
+
+```python
+from collections.abc import Sequence
+
+def first[T](items: Sequence[T]) -> T:
+    if not items:
+        raise ValueError("no items")
+    return items[0]
+
+class Page[T]:
+    """One page of results from a paginated API."""
+    def __init__(self, items: list[T], next_cursor: str | None) -> None:
+        self.items = items
+        self.next_cursor = next_cursor
+
+print(first([3, 1, 2]), first(["parcel-9", "parcel-4"]))
+orders: Page[str] = Page(["ORD-1", "ORD-2"], next_cursor="abc")
+print(orders.items, first.__type_params__)
+```
+
+mypy reports `first(["a", "b"])` as type `str` and `first([1, 2])` as `int`. Without the type parameter, it could only say "some object". You'll see the older spelling, `T = TypeVar("T")` at module level, in existing code; it means the same thing.
+
+The `type` statement names a complicated type so it can be reused, even recursively:
+
+```python static
+type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
+```
+
+### Self
+
+A method that returns its own object (common in builder-style APIs) should say so with `Self`, so subclasses keep their type:
+
+```python
+from typing import Self
+
+class Query:
+    def __init__(self) -> None:
+        self.filters: list[str] = []
+
+    def where(self, condition: str) -> Self:
+        self.filters.append(condition)
+        return self
+
+print(Query().where("status = 'shipped'").where("depot = 'LDS'").filters)
+```
+
+### Running a type checker
+
+Hints only help if something checks them. On your own project:
+
+```bash
+uv add --dev mypy
+uv run mypy src/            # check the package
+uv run mypy --strict src/   # also require hints everywhere and forbid implicit Any
+```
+
+Settings go in `pyproject.toml` so everyone (and CI) runs the same checks:
+
+```toml
+[tool.mypy]
+python_version = "3.13"
+strict = true
+```
+
+On an existing codebase, start without `strict`, fix what it finds, then tighten module by module. [Project structure, logging and configuration](/learn/professional-python/project-structure-and-tooling) runs mypy in CI so that nobody can merge code that fails it. Pyright (used by VS Code's Pylance) is the other popular checker; the two mostly agree.
 
 ## Style: PEP 8 and Ruff
 
@@ -223,14 +349,14 @@ Add type hints to all three functions so they match these descriptions exactly:
 - `best_price(quotes)` takes a dictionary of str → float and returns a tuple of (str, float).
 - `parse_odds(text)` takes a str and returns a float or None.
 
-Don't change what the functions do.
+Don't change what the functions do. (The model answer passes `mypy --strict`. Notice that `best_price` uses `key=lambda name: quotes[name]` rather than `key=quotes.get`: `get` can return `None`, so mypy rejects it as a sort key.)
 
 @@starter
 def margin(prices):
     return sum(1 / p for p in prices) - 1
 
 def best_price(quotes):
-    name = max(quotes, key=quotes.get)
+    name = max(quotes, key=lambda name: quotes[name])
     return name, quotes[name]
 
 def parse_odds(text):
@@ -244,7 +370,7 @@ def margin(prices: list[float]) -> float:
     return sum(1 / p for p in prices) - 1
 
 def best_price(quotes: dict[str, float]) -> tuple[str, float]:
-    name = max(quotes, key=quotes.get)
+    name = max(quotes, key=lambda name: quotes[name])
     return name, quotes[name]
 
 def parse_odds(text: str) -> float | None:
@@ -325,6 +451,106 @@ def test_process():
     assert process(DATA) == ["Ashford City", "Bramley Rovers", "Castleton United"]
 :::
 
+:::exercise typing-toolkit Types for an order API
+A shop's order service returns JSON like `{"id": "ORD-7", "lines": [...], "note": "gift"}`. Write:
+
+- a `TypedDict` called `Line` with `sku: str`, `quantity: int` and `unit_pence: int`;
+- a `TypedDict` called `Order` with `id: str`, `lines: list[Line]` and an optional (`NotRequired`) `note: str`;
+- `order_total(order: Order) -> int`: the sum of quantity × unit price over the lines;
+- `note_or(order: Order, default: str) -> str`: the order's note, or `default` if it has none;
+- a generic function `largest[T](items: list[T], key: Callable[[T], int]) -> T | None` (PEP 695 syntax), returning the item with the largest key, the first one on ties, or `None` for an empty list.
+
+@@starter
+from collections.abc import Callable
+from typing import NotRequired, TypedDict
+
+def order_total(order):
+    pass
+
+def note_or(order, default):
+    pass
+
+def largest(items, key):
+    pass
+
+@@solution
+from collections.abc import Callable
+from typing import NotRequired, TypedDict
+
+
+class Line(TypedDict):
+    sku: str
+    quantity: int
+    unit_pence: int
+
+
+class Order(TypedDict):
+    id: str
+    lines: list[Line]
+    note: NotRequired[str]
+
+
+def order_total(order: Order) -> int:
+    return sum(line["quantity"] * line["unit_pence"] for line in order["lines"])
+
+
+def note_or(order: Order, default: str) -> str:
+    return order.get("note", default)
+
+
+def largest[T](items: list[T], key: Callable[[T], int]) -> T | None:
+    if not items:
+        return None
+    return max(items, key=key)
+
+@@tests
+import typing
+
+ORDER = {"id": "ORD-7", "lines": [{"sku": "MUG-01", "quantity": 2, "unit_pence": 899},
+                                   {"sku": "TEA-12", "quantity": 3, "unit_pence": 450}]}
+
+def test_typed_dicts():
+    """Line and Order are TypedDicts with the right fields; note is optional"""
+    assert typing.is_typeddict(Line) and typing.is_typeddict(Order)
+    assert typing.get_type_hints(Line) == {"sku": str, "quantity": int, "unit_pence": int}
+    assert Order.__required_keys__ == frozenset({"id", "lines"}), Order.__required_keys__
+    assert Order.__optional_keys__ == frozenset({"note"}), Order.__optional_keys__
+    assert typing.get_type_hints(Order)["lines"] == list[Line]
+
+def test_total_and_note():
+    """order_total and note_or work"""
+    assert order_total(ORDER) == 2 * 899 + 3 * 450
+    assert order_total({"id": "E", "lines": []}) == 0
+    assert note_or(ORDER, "-") == "-"
+    assert note_or({**ORDER, "note": "gift"}, "-") == "gift"
+
+def test_hints():
+    """The functions are annotated"""
+    assert typing.get_type_hints(order_total) == {"order": Order, "return": int}
+    assert typing.get_type_hints(note_or) == {"order": Order, "default": str, "return": str}
+
+def test_largest_generic():
+    """largest uses a PEP 695 type parameter"""
+    params = getattr(largest, "__type_params__", ())
+    assert len(params) == 1, "declare it as def largest[T](...)"
+    T = params[0]
+    hints = typing.get_type_hints(largest)
+    assert hints["items"] == list[T] and hints["return"] == (T | None), hints
+
+def test_largest_behaviour():
+    """Largest by key, first on ties, None when empty"""
+    lines = ORDER["lines"]
+    assert largest(lines, key=lambda l: l["quantity"])["sku"] == "TEA-12"
+    assert largest(["aa", "bb", "c"], key=len) == "aa"
+    assert largest([], key=len) is None
+
+@@hint
+`class Order(TypedDict):` with `note: NotRequired[str]`. `order.get("note", default)` works on a TypedDict.
+
+@@hint
+`def largest[T](items: list[T], key: Callable[[T], int]) -> T | None:`. `max(items, key=key)` already returns the first of equal items.
+:::
+
 :::quiz clean-quiz Quick check
 ? Does Python stop you passing a string to `def f(x: int)`?
 - [ ] Yes, it raises an error at runtime
@@ -348,4 +574,20 @@ def test_process():
 - [ ] What each line does, line by line
 - [ ] Who wrote it
 > Good names make the "what" obvious; comments add the "why".
+
+? mypy says `Item "None" of "str | None" has no attribute "upper"`. What's the best fix?
+- [x] Handle the `None` case (return early, use a default, or raise), so the type narrows to `str`
+- [ ] Add `# type: ignore`
+- [ ] Change the hint to `str`
+> The checker found a real path where the value is `None`. Silencing it leaves the crash in place.
+
+? Why write `def first[T](items: Sequence[T]) -> T` instead of `-> object`?
+- [ ] It runs faster
+- [x] Callers get back the same type they passed in, so the checker can keep checking their code
+- [ ] Python requires it
+> With `object`, every caller would need a cast before using the result.
 :::
+
+## What's next
+
+Types catch one class of mistake; tests catch the rest. [Testing with pytest](/learn/professional-python/testing-with-pytest) shows how to write tests that would catch a broken implementation.

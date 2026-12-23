@@ -60,25 +60,37 @@ You'll see `pip install` and `python -m venv` in most tutorials. They're the sta
 ## 5. Create a project
 
 ```bash
-uv init betting-tools      # creates a folder with pyproject.toml, main.py and a README
-cd betting-tools
-uv add pandas pytest       # creates a virtual environment (.venv) and installs packages
-uv run main.py             # runs a script inside the project's environment
+uv init booking-tools      # creates the project folder (and a git repository in it)
+cd booking-tools
+uv add pandas              # a dependency your code needs to run
+uv add --dev pytest        # a tool only developers need: tests don't run in production
+uv run booking-tools       # runs the project's main() function inside its environment
 code .                     # opens the folder in VS Code
 ```
 
-`uv init` creates a **`pyproject.toml`**, the standard file that describes a Python project: its name, Python version and dependencies. `uv add` records each dependency there and pins exact versions in `uv.lock`, so anyone (or any server) can recreate the same environment with `uv sync`.
+`uv init` creates a **`pyproject.toml`**, the standard file that describes a Python project: its name, Python version and dependencies. It also creates a `README.md`, a `.gitignore`, a `.python-version` file and your code's folder, `src/booking_tools/`, with a `main()` function in `__init__.py` to start from. (Recent versions of uv create this "package" layout by default. Older versions, and `uv init --no-package`, create a single `main.py` instead, which you'd run with `uv run main.py`.)
+
+`uv add` records each dependency in `pyproject.toml` and pins exact versions in `uv.lock`, so anyone (or any server) can recreate the same environment with `uv sync`:
 
 ```toml
 [project]
-name = "betting-tools"
+name = "booking-tools"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     "pandas>=3.0",
+]
+
+[project.scripts]
+booking-tools = "booking_tools:main"
+
+[dependency-groups]
+dev = [
     "pytest>=9.0",
 ]
 ```
+
+There are two kinds of dependency. **Runtime dependencies** (`dependencies`) are what your code imports when it runs: pandas here. **Development dependencies** (`uv add --dev`, stored under `[dependency-groups]`) are tools for working on the code: pytest, Ruff, mypy. Keeping them separate means a production server or Docker image installs only what the program needs (`uv sync --no-dev`), which is smaller, faster to build and has fewer packages that could carry a security hole. `[project.scripts]` is what makes `uv run booking-tools` work: [Project structure, logging and configuration](/learn/professional-python/project-structure-and-tooling) explains it.
 
 ## Why virtual environments?
 
@@ -97,19 +109,19 @@ Add `.venv/` to your `.gitignore`. Environments are rebuilt from `pyproject.toml
 
 ## 6. Scripts and the `__main__` guard
 
-Create `betting.py`:
+Create `fees.py` in the project folder:
 
 ```python static
-def implied_probability(odds: float) -> float:
-    return 1 / odds
+def booking_fee(price_pence: int) -> int:
+    return max(50, price_pence * 5 // 100)     # 5%, at least 50p
 
 
 if __name__ == "__main__":
-    # Runs only when you run this file directly: `uv run betting.py`
-    print(implied_probability(2.5))
+    # Runs only when you run this file directly: `uv run fees.py`
+    print(booking_fee(2_500))
 ```
 
-Every module has a `__name__`. When you run a file directly it's `"__main__"`; when another file imports it, it's the module's name (`"betting"`). The guard lets one file be both an importable library and a runnable script. You'll see it in almost every Python project.
+Every module has a `__name__`. When you run a file directly it's `"__main__"`; when another file imports it, it's the module's name (`"fees"`). The guard lets one file be both an importable library and a runnable script. You'll see it in almost every Python project.
 
 ```python
 print(__name__)
@@ -121,22 +133,21 @@ Jupyter notebooks (`.ipynb`) mix code, output, charts and notes, and they're pop
 
 ## 8. Git
 
-Put every project under version control from day one:
+Put every project under version control from day one. `uv init` has already created the repository (and a `.gitignore` that excludes `.venv`), so you only need to make the first commit:
 
 ```bash
-git init
 git add .
-git commit -m "Start betting tools project"
+git commit -m "Start booking tools project"
 ```
 
-Then create a repository on GitHub and push it. Your GitHub profile becomes your portfolio, and Phase 15 shows you how to make it shine.
+(For a folder that isn't a git repository yet, run `git init` first.) [Git and working in a team](/learn/professional-python/git-and-teamwork), next, explains what these commands actually do, and how to push the project to GitHub, branch, merge and undo mistakes. Your GitHub profile becomes your portfolio, and Phase 15 shows you how to make it shine.
 
 ## Checklist
 
 Before the next lesson, make sure you can:
 
 - [ ] run `python3 --version` (or `py --version`) and see 3.13 or newer
-- [ ] create a project with `uv init`, add a package with `uv add`, and run a script with `uv run`
+- [ ] create a project with `uv init`, add a package with `uv add` and a development tool with `uv add --dev`, and run it with `uv run`
 - [ ] open the project in VS Code with the `.venv` interpreter selected
 - [ ] commit the project to git
 
@@ -165,4 +176,10 @@ From here on, lessons still run in the browser, but try the code in your own pro
 - [ ] Yes, so others get the same packages
 - [x] No. Commit `pyproject.toml` and the lock file; the environment is rebuilt from them
 > Environments are large and machine-specific.
+
+? Where does pytest belong in a project's dependencies?
+- [ ] With pandas, under `dependencies`
+- [x] In the development group, added with `uv add --dev pytest`
+- [ ] Nowhere: install it globally
+> The program doesn't need pytest to run, so production installs shouldn't include it. Every developer still gets the same version from the lock file.
 :::
