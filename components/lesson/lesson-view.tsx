@@ -12,7 +12,7 @@ import type { Block, LessonMeta } from "@/lib/types";
 
 /** The phase or elective a lesson belongs to. */
 export interface LessonSection {
-  /** "Phase 11" or "Elective E1" */
+  /** "Phase 12" or "Elective E1" */
   label: string;
   title: string;
   href: string;

@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Local copy of Pyodide used for offline testing
     "public/pyodide-local/**",
+    // Python virtual environment for the content validator (see README)
+    ".venv/**",
   ]),
 ]);
 

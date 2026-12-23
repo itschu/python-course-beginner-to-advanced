@@ -106,7 +106,7 @@ Time in the simulator is **virtual**: `sleep_ms(200)` returns instantly but move
 
 ## A starter kit
 
-Everything for Phases 12 and 13 costs about $25–40:
+Everything for Phases 13 and 14 costs about $25–40:
 
 | Part | Why |
 | --- | --- |
@@ -116,7 +116,7 @@ Everything for Phases 12 and 13 costs about $25–40:
 | LEDs, 330 Ω and 10 kΩ resistors | Outputs, current limiting, pull-ups |
 | Push buttons | Inputs |
 | Potentiometer (10 kΩ) and a photoresistor | Analog inputs |
-| MPU-6050 accelerometer module | I2C sensor; used for the gesture project in Phase 13 |
+| MPU-6050 accelerometer module | I2C sensor; used for the gesture project in Phase 14 |
 | Optional: Raspberry Pi Debug Probe (~$12) | Flash and debug Rust firmware with probe-rs |
 
 ## Practice

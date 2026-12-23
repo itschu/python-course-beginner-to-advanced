@@ -131,7 +131,7 @@ train_tf = transforms.Compose([
 ])
 ```
 
-When we ran the notebook, the CNN reached **91.5% test accuracy** after 15 epochs (the maximum allowed; it was still improving slowly), against 89.4% for lesson 7's MLP. It has about 422,000 parameters, but most of them are in the final dense layer: the two convolutional layers have just 18,816 between them. Notice that training accuracy (about 91%) ends up *below* validation accuracy. That's not a bug: augmentation and dropout make the training task harder, and both are switched off for validation.
+When we ran the notebook, the CNN reached **91.5% test accuracy** after 15 epochs (the maximum allowed; it was still improving slowly), against 89.4% for the MLP from [Training loops, validation and early stopping](/learn/deep-learning/training-loops). It has about 422,000 parameters, but most of them are in the final dense layer: the two convolutional layers have just 18,816 between them. Notice that training accuracy (about 91%) ends up *below* validation accuracy. That's not a bug: augmentation and dropout make the training task harder, and both are switched off for validation.
 
 ## Transfer learning
 
@@ -150,12 +150,27 @@ net = net.to(device)
 
 for name, p in net.named_parameters():                # step 2: train only the head
     p.requires_grad = name.startswith("fc.")
-fit(net, small_train, small_val, epochs=2, lr=1e-3)
+fit(net, small_train, small_val, epochs=2, lr=1e-3)   # fit keeps frozen batch-norm layers in eval mode (below)
 
 for p in net.parameters():                            # step 3: fine-tune everything, gently
     p.requires_grad = True
 fit(net, small_train, small_val, epochs=3, lr=1e-4)
 ```
+
+**Frozen isn't quite frozen with batch normalisation.** `requires_grad = False` stops the optimiser changing a layer's weights, but batch normalisation also keeps a *running mean and variance* of its inputs, which it uses in `eval()` mode. Those aren't weights: they're updated on every forward pass in `train()` mode, whatever `requires_grad` says. So the usual `model.train()` at the start of each epoch quietly re-estimates all of ResNet's batch-norm statistics on your small dataset, and the "frozen" body changes after all. With small batches or images unlike ImageNet's, that can hurt. The notebook's training function puts frozen batch-norm layers back in evaluation mode after calling `model.train()`:
+
+```python static
+def keep_frozen_batchnorm_fixed(model):
+    for module in model.modules():
+        if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)) and \
+                not any(p.requires_grad for p in module.parameters()):
+            module.eval()          # use the stored ImageNet statistics; don't update them
+
+model.train()
+keep_frozen_batchnorm_fixed(model)
+```
+
+After unfreezing in step 3, the batch-norm layers train normally and adapt their statistics to the new images, which is usually what you want for a full fine-tune. Both choices are legitimate; the bug is not knowing which one your code makes.
 
 Inputs must be prepared the way the network saw them in training: resized, and normalised with ImageNet's channel means and standard deviations. The notebook fine-tunes on 10,000 CIFAR-10 photos, then trains the same architecture from random weights on the same data for comparison. With this little data, expect the pretrained network to come out far ahead. That's why transfer learning is the default for real image projects.
 
@@ -291,6 +306,12 @@ def test_params():
 - [x] No, validation and test images should be left as they are
 - [ ] Only the test images
 > Augmentation is a training-time regulariser; evaluation should reflect real inputs.
+
+? You set `requires_grad = False` on every layer of a pretrained ResNet except the head, then train with `model.train()`. What still changes in the body?
+- [x] The batch-norm layers' running means and variances, which update in training mode regardless of `requires_grad`
+- [ ] Nothing at all
+- [ ] The convolution weights, slowly
+> Put frozen batch-norm layers in `eval()` mode if you want the body truly fixed.
 
 ? When fine-tuning a pretrained network, why use a small learning rate after unfreezing?
 - [x] Large updates would destroy the useful pretrained features

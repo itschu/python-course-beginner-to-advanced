@@ -1,6 +1,6 @@
 ---
 title: Describing data and relationships
-summary: Centre, spread, percentiles and outliers; covariance and correlation; and why correlation is not causation.
+summary: Centre, spread, percentiles and outliers; covariance and correlation; and why correlation is not causation, including Simpson's paradox.
 minutes: 45
 kind: lesson
 ---
@@ -122,7 +122,31 @@ Three reasons two things can be correlated without one causing the other:
 
 1. **A confounder** causes both. Ice cream sales and drownings both rise in summer.
 2. **Reverse causation.** Teams that are winning tend to have *fewer* shots late in games, because they sit back to protect the lead, not because fewer shots cause winning.
-3. **Chance.** Test enough pairs of variables and some will correlate by pure luck (more on this in the hypothesis testing lesson).
+3. **Chance.** Test enough pairs of variables and some will correlate by pure luck (more on this in [Hypothesis testing](/learn/math-for-ml/hypothesis-testing)).
+
+### Simpson's paradox
+
+A confounder can do more than create a correlation: it can **reverse** one. Two hospitals publish death rates after emergency surgery. Hospital A's is far lower, and a newspaper calls it the safer choice:
+
+```python
+import pandas as pd
+
+surgery = pd.DataFrame({
+    "hospital": ["A", "A", "B", "B"],
+    "risk":     ["low", "high", "low", "high"],
+    "patients": [900, 100, 200, 800],
+    "deaths":   [18, 18, 2, 120],
+})
+overall = surgery.groupby("hospital")[["deaths", "patients"]].sum()
+print((overall["deaths"] / overall["patients"]).rename("overall death rate").round(3))
+
+surgery["death_rate"] = (surgery["deaths"] / surgery["patients"]).round(3)
+print(surgery.pivot(index="risk", columns="hospital", values="death_rate"))
+```
+
+Within each risk group, hospital B has the **lower** death rate. A only looks better overall because B is the specialist centre that takes most of the high-risk patients. Patient risk is a confounder that drives both which hospital you go to and whether you survive. This is **Simpson's paradox**, and it turns up everywhere groups differ in their mix: a sales team whose conversion rate falls although every region improved (more leads now come from the hardest region), a carrier that looks punctual overall because it only does short routes, a university department that seems to admit fewer women because more women apply to its most competitive courses.
+
+Which answer is right depends on the question. To choose a hospital for a patient of known risk, compare within the risk group. The aggregate figure is a fact about each hospital's caseload, not its quality. Always ask what the groups being compared are made of.
 
 For prediction, correlation is enough: a feature only needs to carry information. For decisions ("if we do X, will Y improve?") you need causal reasoning or experiments.
 
@@ -214,6 +238,77 @@ def test_keeps_sign():
     assert got.index[0] == "a" and got.iloc[0] == -1.0
 :::
 
+:::exercise desc-simpson Spot Simpson's paradox
+Write `rates_by_group(df, group, stratum, successes, trials)` for a DataFrame of counts. Return a tuple `(overall, within)`:
+
+- `overall`: a Series indexed by `group` with the overall rate (total successes / total trials), rounded to 4 decimals
+- `within`: a DataFrame with one row per `stratum` and one column per `group`, holding each rate (summing successes and trials first if there are several rows per pair), rounded to 4 decimals
+
+Then write `is_reversal(df, group, stratum, successes, trials)` for exactly two groups: return `True` if one group has the higher overall rate but the **lower** rate in **every** stratum.
+
+@@starter
+import pandas as pd
+
+def rates_by_group(df, group, stratum, successes, trials):
+    return pd.Series(dtype=float), pd.DataFrame()
+
+def is_reversal(df, group, stratum, successes, trials):
+    return False
+
+@@solution
+import pandas as pd
+
+def rates_by_group(df, group, stratum, successes, trials):
+    totals = df.groupby(group)[[successes, trials]].sum()
+    overall = (totals[successes] / totals[trials]).round(4)
+    cells = df.groupby([stratum, group])[[successes, trials]].sum()
+    within = (cells[successes] / cells[trials]).unstack(group).round(4)
+    return overall, within
+
+def is_reversal(df, group, stratum, successes, trials):
+    overall, within = rates_by_group(df, group, stratum, successes, trials)
+    first, second = overall.index
+    if overall[first] > overall[second]:
+        return bool((within[first] < within[second]).all())
+    if overall[first] < overall[second]:
+        return bool((within[first] > within[second]).all())
+    return False
+
+@@tests
+import pandas as pd
+
+SURGERY = pd.DataFrame({
+    "hospital": ["A", "A", "B", "B"], "risk": ["low", "high", "low", "high"],
+    "patients": [900, 100, 200, 800], "deaths": [18, 18, 2, 120],
+})
+
+def test_rates():
+    """Overall and within-risk death rates"""
+    overall, within = rates_by_group(SURGERY, "hospital", "risk", "deaths", "patients")
+    assert overall.to_dict() == {"A": 0.036, "B": 0.122}
+    assert within.loc["low", "A"] == 0.02 and within.loc["high", "B"] == 0.15
+
+def test_surgery_reverses():
+    """The hospitals reverse"""
+    assert is_reversal(SURGERY, "hospital", "risk", "deaths", "patients") is True
+
+def test_no_reversal():
+    """A group that's better everywhere and overall isn't a reversal"""
+    df = SURGERY.copy()
+    df.loc[df["hospital"] == "A", "deaths"] = [1, 5]
+    assert is_reversal(df, "hospital", "risk", "deaths", "patients") is False
+
+def test_sums_repeated_rows():
+    """Several rows for the same group and stratum are added together first"""
+    df = pd.DataFrame({
+        "carrier": ["X", "X", "X", "Y", "Y"], "route": ["short", "short", "long", "short", "long"],
+        "parcels": [500, 500, 100, 100, 900], "late": [40, 40, 30, 5, 225],
+    })
+    overall, within = rates_by_group(df, "carrier", "route", "late", "parcels")
+    assert within.loc["short", "X"] == 0.08 and overall["X"] == round(110 / 1100, 4)
+    assert is_reversal(df, "carrier", "route", "late", "parcels") is True
+:::
+
 :::quiz desc-quiz Quick check
 ? Which summary of "typical" house price is least affected by a few mansions?
 - [ ] Mean
@@ -231,6 +326,12 @@ def test_keeps_sign():
 - [x] Yes, the relationship could be non-linear (e.g. U-shaped)
 - [ ] No
 > Always plot your data.
+
+? Every region's conversion rate rose this quarter, but the company's overall rate fell. How?
+- [ ] It's impossible: there must be a data error
+- [x] The mix changed: more leads came from regions with lower rates
+- [ ] Conversion rates can't be averaged
+> Simpson's paradox: the overall rate is a weighted average, and the weights moved.
 
 ? Ice cream sales and sunburn are correlated. The most likely explanation?
 - [x] A confounder: sunny weather causes both

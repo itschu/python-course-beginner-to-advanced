@@ -117,7 +117,7 @@ cargo fmt                    # format the code (like ruff format)
 cargo clippy                 # lint the code (like ruff check)
 ```
 
-Libraries are called **crates**, and they live on [crates.io](https://crates.io/), Rust's PyPI. You'll install Rust locally in Phase 10. Until then, everything runs here.
+Libraries are called **crates**, and they live on [crates.io](https://crates.io/), Rust's PyPI. You'll install Rust locally in Phase 11. Until then, everything runs here.
 
 :::tip Debug and release builds
 The Playground compiles in **debug** mode: fast to compile, slower to run, with extra safety checks. `cargo build --release` takes longer to compile but turns on optimisations, and the result is often 10 to 50 times faster. Always benchmark release builds.
@@ -161,7 +161,7 @@ fn greets_ferris() {
 `format!("Hello, {name}!")` builds the text. Make it the last line of the function, **without** a semicolon, and it becomes the return value.
 :::
 
-Notice the hint: in Rust, the last expression in a function body, without a `;`, is its return value. You'll see why in lesson 3.
+Notice the hint: in Rust, the last expression in a function body, without a `;`, is its return value. You'll see why in [Functions and control flow](/learn/rust-foundations/functions-and-control-flow).
 
 :::exercise rust-format-odds Format odds
 Write `describe_odds(team: &str, odds: f64) -> String` that returns, for example, `Arsenal @ 2.50 (40.0%)`: the team, the decimal odds with 2 decimal places, and the implied probability (`1 / odds`) as a percentage with 1 decimal place.

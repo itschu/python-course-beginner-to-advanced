@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Convolutional neural networks and transfer learning
 #
-# Companion notebook for **Phase 7, lesson 8** of the PyPath course.
+# Companion notebook for the **Convolutional networks and transfer learning** lesson in Phase 7 of the PyPath course.
 #
 # Choose *Runtime → Change runtime type → T4 GPU* first. Part 1 trains in a few minutes on a GPU;
 # part 2 (transfer learning) really needs one.
@@ -87,13 +87,15 @@ print("parameters:", sum(p.numel() for p in model.parameters()))
 print("output for a batch of 2:", tuple(model(torch.zeros(2, 1, 28, 28, device=device)).shape))
 
 # %% [markdown]
-# ### Training (same loop as lesson 7)
+# ### Training (same loop as the training loops lesson)
 
 # %%
 def run_epoch(model, loader, loss_fn, optimizer=None):
     """Trains if an optimizer is given, otherwise evaluates. Returns (loss, accuracy)."""
     training = optimizer is not None
     model.train(training)
+    if training:
+        keep_frozen_batchnorm_fixed(model)
     total_loss, correct = 0.0, 0
     with torch.set_grad_enabled(training):
         for X, y in loader:
@@ -107,6 +109,14 @@ def run_epoch(model, loader, loss_fn, optimizer=None):
             total_loss += loss.item() * len(y)
             correct += (logits.argmax(1) == y).sum().item()
     return total_loss / len(loader.dataset), correct / len(loader.dataset)
+
+
+def keep_frozen_batchnorm_fixed(model):
+    """model.train() also makes batch normalisation update its running mean and variance, even when its
+    weights are frozen. Put frozen batch-norm layers back in eval mode so a frozen body really stays fixed."""
+    for module in model.modules():
+        if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)) and not any(p.requires_grad for p in module.parameters()):
+            module.eval()
 
 
 def fit(model, train_loader, val_loader, epochs=15, lr=1e-3, patience=3):
@@ -196,9 +206,12 @@ def make_resnet(pretrained):
 net = make_resnet(pretrained=True)
 for name, p in net.named_parameters():
     p.requires_grad = name.startswith("fc.")
+bn_before = net.bn1.running_mean.clone()
 net = fit(net, small_train, small_val, epochs=2, lr=1e-3)
+print("frozen batch-norm statistics unchanged:", torch.equal(bn_before, net.bn1.running_mean))
 
-# Step 2: unfreeze everything and fine-tune gently with a small learning rate
+# Step 2: unfreeze everything and fine-tune gently with a small learning rate. Unfrozen batch-norm layers
+# now update their statistics too, adapting them to CIFAR-10.
 for p in net.parameters():
     p.requires_grad = True
 net = fit(net, small_train, small_val, epochs=3, lr=1e-4)

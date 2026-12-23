@@ -314,7 +314,7 @@ Define a trait `Sensor` with:
 
 Implement it for `Thermometer { raw: u16 }` (scale `0.0625`) and `LightSensor { raw: u16 }` (scale `0.5`, and it overrides `read` to cap the result at `1000.0`).
 
-Finally write `total(sensors: &[&dyn Sensor]) -> f64` that adds up `read()` for every sensor. (`&dyn Sensor` means "a reference to any type that implements Sensor"; lesson 6 explains it.)
+Finally write `total(sensors: &[&dyn Sensor]) -> f64` that adds up `read()` for every sensor. (`&dyn Sensor` means "a reference to any type that implements Sensor"; [Smart pointers and trait objects](/learn/professional-rust/smart-pointers-and-trait-objects) explains it.)
 
 @@starter
 trait Sensor {

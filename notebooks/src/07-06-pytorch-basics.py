@@ -1,7 +1,7 @@
 # %% [markdown]
 # # PyTorch fundamentals
 #
-# Companion notebook for **Phase 7, lesson 6** of the PyPath course.
+# Companion notebook for the **PyTorch fundamentals** lesson in Phase 7 of the PyPath course.
 #
 # **Before you start:** in Colab, choose *Runtime → Change runtime type → T4 GPU*. Everything also
 # runs on a CPU, just more slowly.
@@ -59,7 +59,7 @@ print(t_device.device)
 # ## 2. Autograd
 #
 # Set `requires_grad=True` and PyTorch records every operation. `backward()` then runs
-# backpropagation and stores gradients in `.grad`. This is the single neuron from lesson 3:
+# backpropagation and stores gradients in `.grad`. This is the single neuron from the backpropagation lesson:
 # the gradients should match the values you computed by hand there (−0.620051 and −0.310026) to
 # about six decimal places. PyTorch uses 32-bit floats by default, NumPy 64-bit.
 
@@ -103,7 +103,7 @@ check("Exercise 1", lambda: abs(derivative_at_two() - 14.0) < 1e-6)
 # ## 3. Models with `nn.Module`
 #
 # A model is a class that creates its layers in `__init__` and says how to use them in `forward`.
-# This is the two-layer network from lesson 3, which you built by hand in NumPy.
+# This is the two-layer network from the backpropagation lesson, which you built by hand in NumPy.
 
 # %%
 class MoonsNet(nn.Module):

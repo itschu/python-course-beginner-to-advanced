@@ -12,13 +12,13 @@ Time to put the pieces together into one bot and evaluate it the way you would b
 
 | Step | Part | From |
 | --- | --- | --- |
-| 1 | An **entry rule**: skip high-risk tokens, and wait a few minutes to see whether the price is rising before buying | lessons 5 and 6 |
-| 2 | A **trade simulator**: fill after a delay with price impact and fees, exit on a trailing stop, a target or a time limit | lessons 3, 6 and 7 |
-| 3 | A **report** with the numbers that matter for heavy-tailed results | lessons 2 and 7 |
-| 4 | **Tune and test**: pick the entry rule's settings on launches 4000–4999, then run the chosen settings once on 5000–5999 | lesson 5 |
-| 5 | **Write it up**: assumptions, results, and what would make you stop | lesson 8 |
+| 1 | An **entry rule**: skip high-risk tokens, and wait a few minutes to see whether the price is rising before buying | [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier); [Designing the bot](/electives/meme-coin-trading/designing-the-bot) |
+| 2 | A **trade simulator**: fill after a delay with price impact and fees, exit on a trailing stop, a target or a time limit | [Fees, slippage and sandwich attacks](/electives/meme-coin-trading/fees-slippage-and-sandwiches); [Designing the bot](/electives/meme-coin-trading/designing-the-bot); [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) |
+| 3 | A **report** with the numbers that matter for heavy-tailed results | [Simulating token launches](/electives/meme-coin-trading/simulating-token-launches); [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) |
+| 4 | **Tune and test**: pick the entry rule's settings on launches 4000–4999, then run the chosen settings once on 5000–5999 | [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier) |
+| 5 | **Write it up**: assumptions, results, and what would make you stop | [Going live safely](/electives/meme-coin-trading/going-live-safely) |
 
-The rug model is lesson 5's, trained only on the first 4,000 launches, with its weights pasted in so the project's code stays short. Everything is tested on launches after that.
+The rug model is the one from [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier), trained only on the first 4,000 launches, with its weights pasted in so the project's code stays short. Everything is tested on launches after that.
 
 ## Step 1: the entry rule
 
@@ -413,7 +413,7 @@ fn dataset(seed: u64, n: usize) -> Vec<Token> {
         })
         .collect()
 }
-/// Lesson 5's rug model, with its weights pasted in.
+/// The rug-pull classifier lesson's model, with its weights pasted in.
 fn rug_risk(x: &[f64; 5]) -> f64 {
     const W: [f64; 5] = [2.23, 2.44, 12.16, 2.25, -0.44];
     let z = -5.53 + W.iter().zip(x).map(|(w, v)| w * v).sum::<f64>();
@@ -518,7 +518,7 @@ In a real market, the same rule meets problems the simulator doesn't have:
 - **Pump-and-dumps are adversarial.** Organisers sell into exactly the buyers this rule produces, and they choose when, so the dump comes as soon as momentum buyers arrive.
 - **The costs are guesses.** The 1-minute delay, the 30 SOL pool and the per-transaction fee are assumptions. Paper trading measures the real ones.
 
-**A simulator can only tell you what you put into it.** It's the right tool for testing that your code is correct and your evaluation is honest, which is what this project does. Whether a strategy works in the real market is a question only the real market can answer, through weeks of live paper trading (lesson 8).
+**A simulator can only tell you what you put into it.** It's the right tool for testing that your code is correct and your evaluation is honest, which is what this project does. Whether a strategy works in the real market is a question only the real market can answer, through weeks of live paper trading ([Going live safely](/electives/meme-coin-trading/going-live-safely)).
 
 ## Step 5: write it up
 
@@ -532,7 +532,7 @@ Write a short `README.md` for your bot, as you did for your models in earlier ph
 
 ## Going further
 
-- **Paper trade it live.** Connect a real feed (lesson 8), keep the paper executor, and log real quotes next to your simulated fills.
+- **Paper trade it live.** Connect a real feed ([Going live safely](/electives/meme-coin-trading/going-live-safely)), keep the paper executor, and log real quotes next to your simulated fills.
 - **Make the simulator less friendly.** Add competing momentum bots that buy before you, or pump-and-dumps that end as soon as buying accelerates, and see whether the edge survives.
-- **Size positions from the pool.** Replace the fixed 0.1 SOL with lesson 1's `max_buy_for_impact`.
-- **Async.** Rewrite the event loop from lesson 6 on `tokio` with one task per feed and a channel into the engine.
+- **Size positions from the pool.** Replace the fixed 0.1 SOL with `max_buy_for_impact` from [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade).
+- **Async.** Rewrite the event loop from [Designing the bot](/electives/meme-coin-trading/designing-the-bot) on `tokio` with one task per feed and a channel into the engine.

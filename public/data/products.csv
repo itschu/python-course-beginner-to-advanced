@@ -1,0 +1,93 @@
+product_id,product_name,category,unit_price_pence,unit_cost_pence,launched
+101,Cafetiere,Kitchen,2499,1164,2022-01-03
+102,Coffee grinder,Kitchen,3399,1551,2022-02-09
+103,Chef's knife,Kitchen,4799,2358,2024-06-28
+104,Chopping board,Kitchen,1899,933,2021-12-03
+105,Mixing bowl set,Kitchen,2299,1312,2022-06-23
+106,Oven gloves,Kitchen,999,485,2022-09-26
+107,Spice rack,Kitchen,2999,1776,2024-06-15
+108,Measuring jug,Kitchen,799,424,2021-06-24
+109,Utensil set,Kitchen,1999,782,2021-07-06
+110,Cast iron pan,Kitchen,4099,2392,2021-05-16
+111,Baking tray,Kitchen,1299,756,2021-05-24
+112,Cake tin,Kitchen,1499,695,2022-03-11
+113,Herb keeper,Kitchen,1199,521,2022-06-22
+114,Pestle and mortar,Kitchen,2199,1041,2022-08-18
+115,Salad spinner,Kitchen,1699,794,2021-08-19
+116,Rolling pin,Kitchen,1099,587,2022-01-06
+117,Knife block,Kitchen,3099,1303,2022-09-08
+118,Storage jars,Kitchen,1799,1069,2021-10-16
+119,Dinner plates,Tableware,3799,1459,2022-01-30
+120,Side plates,Tableware,2999,1545,2022-01-22
+121,Pasta bowls,Tableware,3399,1771,2022-09-14
+122,Stoneware mug,Tableware,999,402,2021-09-04
+123,Teapot,Tableware,2799,1158,2022-05-19
+124,Tea caddy,Tableware,1499,664,2021-12-23
+125,Wine glasses,Tableware,2499,1460,2022-03-04
+126,Decanter,Tableware,3599,1797,2022-08-29
+127,Tumblers,Tableware,1899,1055,2021-09-10
+128,Serving platter,Tableware,2599,1359,2021-12-19
+129,Cutlery set,Tableware,5099,2497,2022-07-13
+130,Napkins,Tableware,1299,578,2021-05-09
+131,Table runner,Tableware,1999,1026,2022-06-19
+132,Butter dish,Tableware,1399,694,2022-06-25
+133,Milk jug,Tableware,1199,693,2021-09-04
+134,Espresso cups,Tableware,1699,913,2022-08-06
+135,Fig candle,Home fragrance,2299,1282,2021-09-12
+136,Cedar candle,Home fragrance,2299,1240,2021-05-31
+137,Sea salt candle,Home fragrance,2299,1277,2022-07-23
+138,Reed diffuser,Home fragrance,2999,1140,2022-07-16
+139,Diffuser refill,Home fragrance,1699,783,2022-01-10
+140,Room spray,Home fragrance,1499,840,2021-10-20
+141,Candle snuffer,Home fragrance,999,571,2021-03-21
+142,Matches tin,Home fragrance,599,250,2022-06-06
+143,Wax melts,Home fragrance,799,363,2022-10-09
+144,Travel candle,Home fragrance,1299,776,2021-03-26
+145,Linen spray,Home fragrance,1399,561,2022-07-21
+146,Incense set,Home fragrance,1099,522,2021-11-03
+147,Duvet cover,Textiles,5799,2551,2022-01-10
+148,Pillowcases,Textiles,2299,1373,2021-09-16
+149,Linen throw,Textiles,4499,1972,2021-10-28
+150,Cushion cover,Textiles,1899,868,2022-08-01
+151,Bath towel,Textiles,2099,1078,2022-07-03
+152,Hand towel,Textiles,1299,738,2021-08-28
+153,Bath mat,Textiles,1899,963,2024-01-01
+154,Tea towels,Textiles,1099,452,2024-10-06
+155,Wool blanket,Textiles,6899,3597,2021-09-29
+156,Apron,Textiles,1699,919,2021-04-15
+157,Table cloth,Textiles,3199,1760,2021-12-19
+158,Fitted sheet,Textiles,2999,1603,2022-01-28
+159,Watering can,Garden,2499,1222,2022-02-09
+160,Plant pots,Garden,1599,819,2023-06-14
+161,Trowel,Garden,1199,576,2022-04-02
+162,Pruning shears,Garden,1999,826,2021-05-15
+163,Gardening gloves,Garden,999,534,2022-01-10
+164,Bird feeder,Garden,1799,732,2022-06-23
+165,Herb seed kit,Garden,1299,713,2024-08-02
+166,Kneeling pad,Garden,1099,472,2021-04-01
+167,Plant labels,Garden,499,200,2022-07-19
+168,Hanging basket,Garden,2199,1292,2022-03-27
+169,Solar lights,Garden,2799,1581,2022-01-09
+170,Potting mix,Garden,799,355,2021-10-28
+171,Notebook,Stationery,1299,721,2021-09-10
+172,Fountain pen,Stationery,2999,1279,2022-08-13
+173,Ink cartridges,Stationery,599,337,2021-10-10
+174,Desk planner,Stationery,1899,928,2022-07-25
+175,Greeting cards,Stationery,999,494,2021-11-01
+176,Wrapping paper,Stationery,699,294,2022-07-18
+177,Pencil set,Stationery,1099,450,2022-08-27
+178,Letter set,Stationery,1499,570,2021-03-30
+179,Photo album,Stationery,2499,1292,2022-07-29
+180,Gift tags,Stationery,499,232,2022-05-14
+181,Wall calendar,Stationery,1399,597,2022-04-26
+182,Desk tidy,Stationery,1699,789,2021-09-16
+183,Jigsaw puzzle,Toys & games,1899,1070,2024-11-18
+184,Puzzle mat,Toys & games,1599,878,2021-06-25
+185,Wooden train set,Toys & games,3999,1520,2021-11-14
+186,Card game,Toys & games,1299,556,2022-06-09
+187,Board game,Toys & games,3099,1338,2021-05-07
+188,Building blocks,Toys & games,2499,1026,2022-09-22
+189,Kite,Toys & games,1999,1181,2022-05-08
+190,Craft kit,Toys & games,1699,763,2021-05-06
+191,Soft toy,Toys & games,1499,577,2022-04-13
+192,Marble run,Toys & games,3399,2006,2021-03-25

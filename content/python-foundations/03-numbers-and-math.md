@@ -81,9 +81,13 @@ import math
 print(math.sqrt(16))
 print(math.pi)
 print(math.floor(2.7), math.ceil(2.1))   # round down, round up
-print(math.log(100, 10))                 # logarithm base 10
+print(math.log10(1000))                  # logarithm base 10
+print(math.log(1000, 10))                # the general version: slightly off!
+print(math.log(math.e))                  # natural logarithm (base e)
 print(math.exp(1))                       # e to the power 1
 ```
+
+`math.log(x, base)` works for any base, but it calculates `log(x) / log(base)`, and the two rounding errors don't always cancel: it gives `2.9999999999999996` instead of 3. Use `math.log10` and `math.log2` when you want base 10 or 2; they're exact for exact powers.
 
 Logarithms and `exp` show up everywhere in machine learning, so don't worry if they're rusty: Phase 4 revisits them.
 
@@ -96,14 +100,16 @@ print(0.1 + 0.2)
 print(0.1 + 0.2 == 0.3)
 ```
 
-Computers store floats in binary, and most decimals (like 0.1) can't be stored exactly, just as 1/3 can't be written exactly in decimal. The error is tiny, but it means **you should never compare floats with `==`**. Use `math.isclose` instead:
+Computers store floats in binary, and most decimals (like 0.1) can't be stored exactly, just as 1/3 can't be written exactly in decimal. The error is tiny, but it means **you shouldn't use `==` on floats that come out of arithmetic** and should only be approximately equal. Use `math.isclose` instead:
 
 ```python
 import math
 print(math.isclose(0.1 + 0.2, 0.3))
 ```
 
-For money in real financial systems, programmers use the `decimal` module or store amounts in whole pennies. For data science, floats are fine.
+`==` is fine when no arithmetic error can creep in: comparing a float with a value you typed (`odds == 2.5`), whole numbers like `4.0 == 4`, or a result that has been through `round(x, 2)` with a rounded value (several exercise tests in this course do that). The risk is in sums, products and divisions that "should" come out exact.
+
+For money in real financial systems, programmers use the `decimal` module or store amounts in whole pennies (an `int`), so £0.10 + £0.20 is exactly 30 pence. For data science, floats are fine.
 
 ## Odds and probabilities
 
@@ -125,7 +131,7 @@ You'll build a whole toolkit around this in the Phase 1 project.
 
 ## Your first function
 
-So far, every program has worked on one fixed set of values. A **function** packages a calculation so you can reuse it with any inputs. You'll study functions properly in lesson 6; for now, here's the recipe:
+So far, every program has worked on one fixed set of values. A **function** packages a calculation so you can reuse it with any inputs. You'll study them properly in [Functions](/learn/python-foundations/functions); for now, here's the recipe:
 
 ```python
 def implied_probability(odds):
@@ -188,7 +194,7 @@ Complete `profit(stake, odds, won)`:
 - if `won` is `True`, return the profit: `stake * odds - stake`
 - if `won` is `False`, return `-stake` (you lose your stake)
 
-The `if` part is already written for you, so just fill in the two calculations. (You'll learn `if` properly in lesson 5.)
+The `if` part is already written for you, so just fill in the two calculations. (You'll learn `if` properly in [Making decisions (if, elif, else)](/learn/python-foundations/conditionals).)
 
 @@starter
 def profit(stake, odds, won):

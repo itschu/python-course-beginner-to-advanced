@@ -1,18 +1,25 @@
-import httpx
-import pandas as pd
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
+import hashlib
+import os
 
-from app.config import Settings, get_settings
-from app.db import Base, get_session
-from app.main import create_app
-from app.ml import GoalModel
-from app.security import hash_key
-from training.train_model import train
-
+# app.main builds the app when it's imported, and the app refuses to start without API_KEY_HASHES.
+# Set it before importing anything from app, and overwrite any value from your shell.
 TEST_KEY = "test-key-123"
+OTHER_KEY = "other-key-456"
+os.environ["API_KEY_HASHES"] = hashlib.sha256(TEST_KEY.encode()).hexdigest()
+
+import httpx  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+
+from app.config import Settings, get_settings  # noqa: E402
+from app.db import Base, get_session  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.ml import GoalModel  # noqa: E402
+from app.security import hash_key  # noqa: E402
+from training.train_model import train  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -25,6 +32,14 @@ def goal_model() -> GoalModel:
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture
+def fresh_settings():
+    """For tests that change environment variables: re-read the settings before and after."""
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -45,7 +60,10 @@ async def client(goal_model, engine):
             yield session
 
     app.dependency_overrides[get_session] = test_session
-    app.dependency_overrides[get_settings] = lambda: Settings(api_key_hashes=hash_key(TEST_KEY), max_batch_size=5)
+    # Two valid keys, so tests can check that one client can't see another's data
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        api_key_hashes=f"{hash_key(TEST_KEY)},{hash_key(OTHER_KEY)}", max_batch_size=5
+    )
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -56,3 +74,8 @@ async def client(goal_model, engine):
 @pytest.fixture
 def auth() -> dict:
     return {"X-API-Key": TEST_KEY}
+
+
+@pytest.fixture
+def other_auth() -> dict:
+    return {"X-API-Key": OTHER_KEY}

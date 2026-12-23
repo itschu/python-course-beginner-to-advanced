@@ -38,7 +38,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <footer className="border-t border-zinc-200 py-8 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
             <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4">
               <p className="m-0">
-                {site.name}: learn Python, data science, machine learning and backend development by writing real code.
+                {site.name}: learn Python, data science, machine learning, backend and LLM engineering, Rust and embedded systems by writing real code.
               </p>
               <div className="flex gap-4">
                 <Link href="/resources" className="hover:text-zinc-900 dark:hover:text-white">

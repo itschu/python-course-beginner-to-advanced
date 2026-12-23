@@ -8,15 +8,15 @@ language: rust
 
 A backtest answers one question: *if I had run this bot in the past, what would have happened?* Every shortcut in the answer makes the strategy look better than it is, so an honest backtest is mostly a list of things you refuse to skip:
 
-1. **Every launch**, not a list of tokens that are still around (lesson 2).
-2. **Only information available at decision time**, so no features measured afterwards (lesson 5), and no model trained on the period you're testing.
+1. **Every launch**, not a list of tokens that are still around ([Simulating token launches](/electives/meme-coin-trading/simulating-token-launches)).
+2. **Only information available at decision time**, so no features measured afterwards ([A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier)), and no model trained on the period you're testing.
 3. **Latency.** By the time your transaction lands, the price has moved. For a new token, faster bots have usually bought before you.
-4. **Every cost**: price impact, pool fees both ways and per-transaction fees (lesson 3).
+4. **Every cost**: price impact, pool fees both ways and per-transaction fees ([Fees, slippage and sandwich attacks](/electives/meme-coin-trading/fees-slippage-and-sandwiches)).
 5. **The whole distribution of results**: not just total profit, but the worst drawdown, the share of winners, and how much depends on a handful of trades.
 
 ## A full backtest
 
-The strategy combines the pieces built so far: buy 0.1 SOL of every launch whose rug risk, from lesson 5's model, is below 0.3; sell on a 50% trailing stop, a 3× target, or after two hours. It runs on the 2,000 launches **after** the model's training period, once with no costs and instant fills, and once with a one-minute delay, a 30 SOL pool, a 0.25% fee and 0.002 SOL per transaction.
+The strategy combines the pieces built so far: buy 0.1 SOL of every launch whose rug risk, from the model in [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier), is below 0.3; sell on a 50% trailing stop, a 3× target, or after two hours. It runs on the 2,000 launches **after** the model's training period, once with no costs and instant fills, and once with a one-minute delay, a 30 SOL pool, a 0.25% fee and 0.002 SOL per transaction.
 
 ```rust
 /// A tiny deterministic random generator (xorshift), so we need no crates.
@@ -123,7 +123,7 @@ fn dataset(seed: u64, n: usize) -> Vec<Token> {
         })
         .collect()
 }
-/// Lesson 5's model, trained on the first 4,000 launches, with its weights pasted in.
+/// The rug-pull classifier lesson's model, trained on the first 4,000 launches, with its weights pasted in.
 fn rug_risk(x: &[f64; 5]) -> f64 {
     const W: [f64; 5] = [2.23, 2.44, 12.16, 2.25, -0.44];
     let z = -5.53 + W.iter().zip(x).map(|(w, v)| w * v).sum::<f64>();
@@ -209,7 +209,7 @@ fn main() {
 
 Three backtests of the same strategy on the same market:
 
-- **No costs, instant fills**: it already loses a few percent per trade. The scam filter removes most rugs, but as lesson 5 showed, what's left is mostly tokens that fade.
+- **No costs, instant fills**: it already loses a few percent per trade. The scam filter removes most rugs, but as [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier) showed, what's left is mostly tokens that fade.
 - **With costs and latency**: losses more than double. On a 0.1 SOL stake, the two 0.002 SOL transaction fees alone are a 4% round trip, before price impact and the pool fee. The delay buys after the first minute's move and sells after the price has already turned.
 - **Only tokens still listed**: a large profit, with almost two-thirds of trades winning and almost no drawdown. It's the same strategy, with the dataset chosen using the future. If you remember one result from this elective, make it this one.
 

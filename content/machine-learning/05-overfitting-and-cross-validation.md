@@ -38,7 +38,7 @@ plt.show()
 ```
 
 - **Degree 1 underfits**: too simple to capture the curve. Errors are high on both training and test data. That's **high bias**.
-- **Degree 15 overfits**: it threads through every training point, including the noise, and wiggles wildly between them. Training error is tiny, test error is large. That's **high variance**.
+- **Degree 15 overfits**: with 16 coefficients for 20 points it chases nearly every training point, noise included, and wiggles wildly between them. Training error is small, test error is large. That's **high variance**. (Give a polynomial as many coefficients as there are points and it can pass through every one exactly, with zero training error.)
 - **Degree 4** generalises: similar error on both.
 
 The gap between training and test error is your overfitting alarm.

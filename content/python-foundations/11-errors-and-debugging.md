@@ -12,22 +12,22 @@ Bugs are not a sign you're bad at programming. They're the job. What separates p
 When an error isn't handled, Python prints a **traceback**: the chain of function calls that led to the error, most recent last.
 
 ```python expect-error
-def implied_probability(odds):
-    return 1 / odds
+def unit_price(total, quantity):
+    return total / quantity
 
-def margin(home, draw, away):
-    return implied_probability(home) + implied_probability(draw) + implied_probability(away) - 1
+def basket_unit_prices(lines):
+    return [unit_price(total, quantity) for total, quantity in lines]
 
-print(margin(2.1, 0, 3.6))
+print(basket_unit_prices([(12.00, 4), (9.99, 3), (4.50, 0)]))
 ```
 
 Read it **from the bottom up**:
 
 1. The last line says *what* happened: `ZeroDivisionError: division by zero`.
-2. The line above shows *where*: inside `implied_probability`, at `return 1 / odds`.
-3. Going up the chain shows *how you got there*: `margin` called it, and the top-level code called `margin` with a draw price of `0`.
+2. The line above shows *where*: inside `unit_price`, at `return total / quantity`.
+3. Going up the chain shows *how you got there*: `basket_unit_prices` called it, and the top-level code passed a basket line with a quantity of `0`.
 
-The bug isn't really in `implied_probability`. The bad value came from the call at the top. Tracebacks tell you where the problem *surfaced*; you often have to walk back to where it *started*.
+The bug isn't really in `unit_price`. The bad value came from the data at the top. Tracebacks tell you where the problem *surfaced*; you often have to walk back to where it *started*.
 
 ## Common exceptions
 
@@ -104,6 +104,169 @@ except ValueError as e:
 
 This principle is called **fail fast**. A crash with a clear message right where the problem is beats a wrong number that quietly flows through your whole analysis. In ML, silent errors (a column shifted by one row, a unit mixed up) are far more dangerous than crashes.
 
+## Your own exceptions
+
+Built-in exceptions describe *Python* problems. Your program has its own: an order for a product that's out of stock, a meter reading that doesn't parse. Define an exception class for each kind of problem callers might want to handle separately. It's one line, because all the behaviour comes from `Exception`:
+
+```python
+class OrderError(Exception):
+    """Base class for problems with an order."""
+
+class OutOfStock(OrderError):
+    def __init__(self, sku, wanted, available):
+        super().__init__(f"{sku}: wanted {wanted}, only {available} left")
+        self.sku = sku
+        self.available = available
+
+class UnknownProduct(OrderError):
+    pass
+
+stock = {"KT-100": 3, "MUG-07": 40}
+
+def reserve(sku, quantity):
+    if sku not in stock:
+        raise UnknownProduct(sku)
+    if stock[sku] < quantity:
+        raise OutOfStock(sku, quantity, stock[sku])
+    stock[sku] -= quantity
+
+for sku, qty in [("MUG-07", 4), ("KT-100", 5), ("LAMP-2", 1)]:
+    try:
+        reserve(sku, qty)
+        print("reserved", qty, sku)
+    except OutOfStock as error:
+        print("Out of stock:", error, "| we could offer", error.available)
+    except OrderError as error:              # catches every other kind of order problem
+        print("Can't order:", type(error).__name__, error)
+```
+
+`class OutOfStock(OrderError)` means "an `OutOfStock` is a kind of `OrderError`" (you'll meet this, **inheritance**, properly in Phase 2). That's why `except OrderError` also catches `UnknownProduct`: callers can handle one specific problem, or the whole family. Name exception classes after the problem, and put the useful facts on them as attributes, as `OutOfStock` does with `available`.
+
+## Chaining: raise ... from
+
+Often you catch a low-level error and raise a clearer one for your callers. Use `raise NewError(...) from error`, so the original error is kept as the new one's **cause** instead of being thrown away:
+
+```python
+class InvalidReading(ValueError):
+    pass
+
+def parse_reading(line):
+    meter, kwh = line.split(",")
+    try:
+        return meter, float(kwh)
+    except ValueError as error:
+        raise InvalidReading(f"bad reading {line!r}") from error
+
+try:
+    parse_reading("MTR-0042,7.4kWh")
+except InvalidReading as error:
+    print("Problem:", error)
+    print("Caused by:", repr(error.__cause__))
+```
+
+On your computer, an uncaught chained error prints both tracebacks, joined by a line that tells you how they're related (this course's runner shows only the last one):
+
+```text
+Traceback (most recent call last):
+  File "/home/sam/meters/chain.py", line 7, in parse_reading
+    return meter, float(kwh)
+                  ~~~~~^^^^^
+ValueError: could not convert string to float: '7.4kWh'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/sam/meters/chain.py", line 11, in <module>
+    parse_reading("MTR-0042,7.4kWh")
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/home/sam/meters/chain.py", line 9, in parse_reading
+    raise InvalidReading(f"bad reading {line!r}") from error
+InvalidReading: bad reading 'MTR-0042,7.4kWh'
+```
+
+Without `from error`, Python still shows both, but says "During handling of the above exception, another exception occurred", which reads like a *second* bug in your error handling. `from` says "this was deliberate".
+
+## Reading a traceback across several files
+
+Real programs span several files, plus the standard library and other packages. Here's a traceback from a nightly script, `nightly.py`, that loads its settings through a helper module, `settings.py`, which uses the `json` module:
+
+```text
+Traceback (most recent call last):
+  File "/home/sam/shop/nightly.py", line 7, in <module>
+    main()
+    ~~~~^^
+  File "/home/sam/shop/nightly.py", line 4, in main
+    settings = load_settings("settings.json")
+  File "/home/sam/shop/settings.py", line 5, in load_settings
+    return json.load(f)
+           ~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/__init__.py", line 298, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 361, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ~~~~~~~~~~~~~~^^^^^^^^
+json.decoder.JSONDecodeError: Illegal trailing comma before end of object: line 1 column 18 (char 17)
+```
+
+1. **The last line**: a `JSONDecodeError`. The message is precise: a trailing comma at line 1, column 18 *of the JSON being parsed*, not of your code.
+2. **Skip the library frames.** The bottom four frames are inside Python's own `json` package (`/usr/lib/python3.14/...`). The bug is almost never there.
+3. **Find the last frame in your own code**: `settings.py`, line 5, `json.load(f)`. That's where your program handed over the bad data.
+4. **Ask where the data came from**: the file `settings.json`, named one frame up in `nightly.py`. Open it: `{"depot": "Leeds",}`. JSON doesn't allow that last comma.
+
+## Using a debugger
+
+`print` debugging is fine, but for a puzzling bug a **debugger** is faster: it pauses your program at a line of your choice and lets you look at every variable, run expressions, and step through the code one line at a time. Python has one built in, `pdb`, and you start it by calling `breakpoint()` where you want to stop:
+
+```python static
+def unit_price_pence(line):
+    total, quantity = line.split(",")
+    breakpoint()                     # the program pauses here
+    return int(total) // int(quantity)
+```
+
+Run the script in a terminal on your computer (the browser runner can't pause like this) and you get a `(Pdb)` prompt. The commands you'll use most:
+
+| Command | Does |
+| --- | --- |
+| `p total, quantity` | print expressions (any Python expression works) |
+| `n` | run the next line, stepping over function calls |
+| `s` | step into the function called on this line |
+| `c` | continue until the next breakpoint (or the end) |
+| `l` | list the code around the current line |
+| `w` | where am I? Show the call stack, like a traceback |
+| `q` | quit |
+
+A session with `report.py` calling `unit_price_pence("450,0")` looks like this (Python 3.14; the commands after `(Pdb)` are typed by you):
+
+```text
+> /home/sam/shop/pricing.py(3)unit_price_pence()
+-> breakpoint()                     # the program pauses here
+(Pdb) p total, quantity
+('450', '0')
+(Pdb) w
+  /home/sam/shop/report.py(6)<module>()
+-> print(summarise(["450,0"]))
+  /home/sam/shop/report.py(4)summarise()
+-> return [unit_price_pence(row) for row in rows]
+> /home/sam/shop/pricing.py(3)unit_price_pence()
+-> breakpoint()                     # the program pauses here
+(Pdb) q
+Quitting pdb will kill the process. Quit anyway? [y/n] y
+```
+
+The quantity is the string `'0'`: the division on the next line will fail, and `w` shows which call brought the bad row in.
+
+Two more ways in: `python -m pdb -c continue script.py` runs the script and stops **at the line that crashes**, with every variable still there to inspect ("post-mortem" debugging). And VS Code's debugger (Phase 2 sets it up) does the same with a click in the margin instead of `breakpoint()`, plus panels showing every variable. Remove `breakpoint()` calls before you commit: a forgotten one freezes the program in production, waiting for someone to type.
+
 ## assert: checking your assumptions
 
 `assert condition, message` raises an `AssertionError` if the condition is false. It's a quick way to state "this must be true here":
@@ -161,6 +324,81 @@ print(nums)
 ```
 
 ## Practice
+
+:::exercise chain-errors A clear error for a bad reading
+A water company's meters send lines like `"WTR-0042,2026-11-30,183.5"` (meter id, date, cubic metres). Write:
+
+- a class `InvalidReading` that inherits from `ValueError`,
+- `parse_reading(line)` returning `(meter_id, date_text, cubic_metres)` with the last part as a float.
+
+If the line doesn't have exactly 3 comma-separated parts, raise `InvalidReading` with a message that includes the line. If the reading isn't a number, catch the `ValueError` from `float()` and raise `InvalidReading` **from** it, so the original error is kept as the cause. Negative readings are invalid too.
+
+@@starter
+class InvalidReading(ValueError):
+    pass
+
+def parse_reading(line):
+    meter_id, date_text, reading = line.split(",")
+    return meter_id, date_text, float(reading)
+
+@@solution
+class InvalidReading(ValueError):
+    pass
+
+def parse_reading(line):
+    parts = line.split(",")
+    if len(parts) != 3:
+        raise InvalidReading(f"expected 3 fields in {line!r}")
+    meter_id, date_text, reading = parts
+    try:
+        cubic_metres = float(reading)
+    except ValueError as error:
+        raise InvalidReading(f"reading isn't a number in {line!r}") from error
+    if cubic_metres < 0:
+        raise InvalidReading(f"negative reading in {line!r}")
+    return meter_id, date_text, cubic_metres
+
+@@tests
+def catch(line):
+    try:
+        parse_reading(line)
+    except InvalidReading as error:
+        return error
+    except Exception as error:
+        raise AssertionError(f"{line!r} raised {type(error).__name__}, expected InvalidReading")
+    raise AssertionError(f"{line!r} should raise InvalidReading")
+
+def test_valid():
+    """A good line is parsed"""
+    assert parse_reading("WTR-0042,2026-11-30,183.5") == ("WTR-0042", "2026-11-30", 183.5)
+
+def test_is_a_value_error():
+    """InvalidReading is a kind of ValueError"""
+    assert issubclass(InvalidReading, ValueError)
+
+def test_wrong_number_of_fields():
+    """Too few or too many fields raise InvalidReading mentioning the line"""
+    for line in ["WTR-0042,183.5", "WTR-0042,2026-11-30,183.5,extra"]:
+        error = catch(line)
+        assert line in str(error), f"the message should include the line: {error}"
+
+def test_bad_number_keeps_the_cause():
+    """A reading that isn't a number is chained to the original ValueError"""
+    error = catch("WTR-0042,2026-11-30,183.5m3")
+    assert "WTR-0042,2026-11-30,183.5m3" in str(error), f"message: {error}"
+    assert isinstance(error.__cause__, ValueError) and not isinstance(error.__cause__, InvalidReading), \
+        "use `raise InvalidReading(...) from error` so the float() error is the cause"
+
+def test_negative():
+    """A negative reading raises InvalidReading"""
+    catch("WTR-0042,2026-11-30,-4")
+
+@@hint
+Split first and check `len(parts) != 3` before unpacking. Wrap only the `float(...)` call in `try`/`except ValueError as error:`.
+
+@@hint
+Inside the `except` block: `raise InvalidReading(f"reading isn't a number in {line!r}") from error`.
+:::
 
 :::exercise safe-parse Parse odds safely
 Complete `parse_odds_list(values)`. It receives a list of strings that should be decimal odds. Return a list of floats for the values that are valid, **skipping** anything that can't be converted to a float or is not greater than 1.
@@ -333,6 +571,17 @@ Bug 3: look closely at the `return` line.
 - [ ] `SyntaxError`
 - [ ] `NameError`
 > `ValueError` means "right type, inappropriate value".
+
+? A function catches `KeyError` from a dictionary lookup and raises `ConfigError("missing setting 'depot'")`. How should it raise it?
+- [ ] `raise ConfigError(...)` on its own, so the user only sees the clear message
+- [x] `raise ConfigError(...) from error`, so the original KeyError is kept as the cause
+- [ ] It shouldn't catch the KeyError at all
+> Chaining keeps the full story for whoever debugs it, and marks the translation as deliberate.
+
+? In a traceback that runs through your files and then into a library's files, where is the bug most likely to be?
+- [ ] In the library frame at the very bottom
+- [x] At or before the last frame in your own code, in what it passed to the library
+> Libraries are heavily used and tested. Start from your last frame and ask where its data came from.
 
 ? When does a `finally` block run?
 - [ ] Only if there was an error

@@ -318,6 +318,68 @@ def make_gestures() -> pd.DataFrame:
     return df.sort_values(["window", "t_ms"]).reset_index(drop=True)
 
 
+INVOICE_CUSTOMERS = [
+    "Brightwell Dental", "Harbour Lane Cafe", "Kestrel Logistics", "Maple Court Lettings", "Northfield Vets",
+    "Orchard Primary School", "Pinecrest Studios", "Quayside Gym", "Redbrook Solicitors", "Silverline Opticians",
+    "Thistle Accountants", "Willow Tree Nursery",
+]
+STATEMENT_END = pd.Timestamp("2026-11-30")
+
+
+def make_invoices() -> pd.DataFrame:
+    """Invoices issued by a small office-cleaning company, August to mid-November 2026 (amounts in pence)."""
+    rng = np.random.default_rng(2026)
+    days = np.sort(rng.integers(0, 105, size=150))
+    rows = []
+    for i, day in enumerate(days):
+        issued = pd.Timestamp("2026-08-03") + pd.Timedelta(days=int(day))
+        amount = int(rng.integers(800, 50_000)) * 5
+        rows.append([f"INV-{1001 + i}", str(rng.choice(INVOICE_CUSTOMERS)), issued.date().isoformat(),
+                     (issued + pd.Timedelta(days=30)).date().isoformat(), amount])
+    return pd.DataFrame(rows, columns=["invoice_id", "customer", "issued", "due", "amount_pence"])
+
+
+def make_bank() -> pd.DataFrame:
+    """The company's bank statement to 30 November 2026, with deliberate problems to reconcile: unpaid,
+    duplicate, short and over payments, payments with no usable reference, and outgoing lines."""
+    invoices = make_invoices()
+    rng = np.random.default_rng(7)
+    rows = []
+
+    def reference(invoice_id: str, customer: str) -> str:
+        number = invoice_id.split("-")[1]
+        style = int(rng.integers(0, 5))
+        return [invoice_id, f"INV{number}", f"inv {number}", f"{customer.upper()} {invoice_id}",
+                f"Payment for {invoice_id}"][style]
+
+    for inv in invoices.itertuples():
+        outcome = rng.choice(["exact", "unpaid", "duplicate", "under", "over", "no_ref", "typo"],
+                             p=[0.68, 0.10, 0.04, 0.05, 0.03, 0.06, 0.04])
+        paid_on = pd.Timestamp(inv.due) + pd.Timedelta(days=int(rng.integers(-24, 16)))
+        if outcome == "unpaid" or paid_on > STATEMENT_END:
+            continue
+        ref = reference(inv.invoice_id, inv.customer)
+        amount = inv.amount_pence
+        if outcome == "under":
+            amount -= int(rng.integers(1, 40)) * 100
+        elif outcome == "over":
+            amount += int(rng.integers(1, 10)) * 100
+        elif outcome == "no_ref":
+            ref = f"{inv.customer.upper()} PAYMENT"
+        elif outcome == "typo":
+            ref = f"INV-{9000 + int(rng.integers(0, 999))}"
+        rows.append([paid_on.date().isoformat(), ref, amount])
+        if outcome == "duplicate":
+            again = min(paid_on + pd.Timedelta(days=int(rng.integers(1, 6))), STATEMENT_END)
+            rows.append([again.date().isoformat(), ref, amount])
+    for day, ref, amount in [("2026-08-31", "BANK CHARGES", -1250), ("2026-09-12", "CARD PAYMENT CLEANING SUPPLIES", -18640),
+                             ("2026-09-30", "BANK CHARGES", -1250), ("2026-10-19", "VAN LEASE DD", -32900),
+                             ("2026-10-30", "BANK CHARGES", -1250), ("2026-11-27", "BANK CHARGES", -1250)]:
+        rows.append([day, ref, amount])
+    bank = pd.DataFrame(rows, columns=["date", "reference", "amount_pence"])
+    return bank.sort_values(["date", "reference"], kind="stable").reset_index(drop=True)
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     outputs = {
@@ -328,6 +390,8 @@ def main() -> None:
         "houses.csv": make_houses(),
         "reviews.csv": make_reviews(),
         "gestures.csv": make_gestures(),
+        "invoices.csv": make_invoices(),
+        "bank.csv": make_bank(),
     }
     for name, df in outputs.items():
         df.to_csv(OUT / name, index=False)

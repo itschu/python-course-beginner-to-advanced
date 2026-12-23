@@ -1,11 +1,11 @@
 ---
 title: Computer vision in practice
-summary: What separates a vision model that works in a notebook from one that works in the world. Data augmentation, robustness to shifted and noisy images, shortcut learning, object detection with bounding boxes and IoU, segmentation, and pretrained image embeddings.
+summary: What separates a vision model that works in a notebook from one that works in the world. Data augmentation, robustness to shifted and noisy images, shortcut learning, object detection judged properly (IoU, non-maximum suppression, one-to-one matching and mean average precision), segmentation, and pretrained image embeddings.
 minutes: 60
 kind: lesson
 ---
 
-Lesson 8 trained a CNN and fine-tuned a pretrained ResNet. This lesson is about the problems that appear after that: images in the real world aren't centred, lit and cropped like your training set; models find shortcuts you didn't intend; and many tasks need more than a single label per image.
+[Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks) trained a CNN and fine-tuned a pretrained ResNet. This lesson is about the problems that appear after that: images in the real world aren't centred, lit and cropped like your training set; models find shortcuts you didn't intend; and many tasks need more than a single label per image.
 
 The runnable examples use scikit-learn's built-in handwritten digits (8×8 pixel images), so they run in your browser in a second. The ideas are exactly the same at 224×224 with a CNN; the PyTorch code for that is shown alongside.
 
@@ -161,9 +161,74 @@ Classification answers "what's in this image?". Many applications need "where?":
 | Object detection | A **bounding box** and label for each object | Counting cars, finding defects on a production line |
 | Segmentation | A label for every **pixel** | Measuring a tumour, separating road from pavement |
 
-Detection models are judged with **intersection over union (IoU)**: the area where the predicted box and the true box overlap, divided by the area they cover together. IoU is 1 for a perfect box and 0 for no overlap; a prediction usually counts as correct when its IoU with a true box is at least 0.5. Segmentation uses the same idea per pixel. You'll implement IoU in the exercises.
+Detection models are judged with **intersection over union (IoU)**: the area where the predicted box and the true box overlap, divided by the area they cover together. IoU is 1 for a perfect box and 0 for no overlap; a prediction usually counts as correct when its IoU with a true box is at least 0.5. Segmentation uses the same idea per pixel.
 
-Pretrained detectors are as easy to use as the pretrained classifiers in lesson 8:
+### Judging a detector: NMS, matching and mean average precision
+
+A steel mill photographs every sheet and wants a model that boxes each scratch, so an inspector can decide whether the sheet ships. Two things make detection harder to score than classification.
+
+First, detectors propose **many overlapping boxes** for the same object, each with a confidence score. **Non-maximum suppression (NMS)** cleans them up: keep the most confident box, delete every other box that overlaps it by an IoU above a threshold (often 0.5), and repeat with what's left. Every detection library runs it as the last step (`torchvision.ops.nms`).
+
+Second, a prediction may only claim **one** true object, and each true object may be claimed **once**. Predictions are matched greedily, most confident first; a prediction whose best unclaimed truth has IoU of at least 0.5 is a **true positive**, anything else a **false positive**, and truths nobody claimed are **misses**. Walking down the predictions in order of confidence traces a precision-recall curve, and the area under it is the **average precision (AP)**. The mean over classes is **mAP**, the standard detection score. The COCO benchmark also averages it over IoU thresholds from 0.5 to 0.95, which rewards tighter boxes.
+
+```python
+import numpy as np
+
+def iou(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    area = lambda r: (r[2] - r[0]) * (r[3] - r[1])
+    return w * h / (area(a) + area(b) - w * h)
+
+def nms(boxes, scores, threshold=0.5):
+    """Keep the most confident box, drop boxes overlapping it by IoU >= threshold, repeat."""
+    order, keep = list(np.argsort(scores)[::-1]), []
+    while order:
+        best = order.pop(0)
+        keep.append(int(best))
+        order = [i for i in order if iou(boxes[best], boxes[i]) < threshold]
+    return keep
+
+def match(boxes, scores, truth, threshold=0.5):
+    """One-to-one greedy matching, most confident first: 1 for a true positive, 0 for a false positive."""
+    claimed, hits = set(), []
+    for i in np.argsort(scores)[::-1]:
+        best_iou, best_j = max(((iou(boxes[i], t), j) for j, t in enumerate(truth) if j not in claimed),
+                               default=(0.0, None))
+        if best_iou >= threshold:
+            claimed.add(best_j)
+        hits.append(int(best_iou >= threshold))
+    return np.array(hits)
+
+def average_precision(hits, n_truth):
+    """Area under the precision-recall curve, with precision made non-increasing (the usual interpolation)."""
+    precision = np.cumsum(hits) / np.arange(1, len(hits) + 1)
+    recall = np.cumsum(hits) / n_truth
+    best_from_here = np.maximum.accumulate(precision[::-1])[::-1]
+    return float(np.sum(np.diff(np.r_[0.0, recall]) * best_from_here))
+
+truth = [(10, 10, 50, 30), (100, 40, 130, 90), (200, 20, 240, 35)]       # three real scratches
+boxes = [(12, 9, 52, 31), (8, 11, 49, 29), (14, 12, 55, 33),              # three boxes on scratch 1
+         (101, 42, 128, 88), (98, 38, 133, 93),                           # two on scratch 2
+         (300, 50, 320, 70),                                              # a false alarm
+         (205, 18, 236, 37)]                                              # scratch 3, low confidence
+scores = np.array([0.95, 0.90, 0.60, 0.88, 0.70, 0.55, 0.40])
+
+kept = nms(boxes, scores)
+print("boxes kept by NMS:", kept)
+for name, idx in [("raw output", list(range(len(boxes)))), ("after NMS", kept)]:
+    hits = match([boxes[i] for i in idx], scores[idx], truth)
+    print(f"{name:<11} {len(idx)} boxes: {hits.sum()} true positives, {len(hits) - hits.sum()} false positives, "
+          f"AP@0.5 = {average_precision(hits, len(truth)):.3f}")
+```
+
+Without NMS, the duplicate boxes on each scratch count as false positives, because each scratch can be claimed only once, and AP is 0.698. After NMS the same detector scores 0.917; its one remaining error is the false alarm, ranked above the faint third scratch. A naive check that only asks "did some prediction overlap each truth?" would have scored the raw output perfect, duplicates, false alarm and all.
+
+What the mill cares about isn't AP itself but its trade-off: a missed scratch ships a faulty sheet; a false alarm costs an inspector's minute. Choose the confidence threshold from the precision-recall curve and those costs, exactly as with the classification thresholds in Phase 5, and report recall on the defect types that matter most.
+
+Pretrained detectors are as easy to use as the pretrained classifiers in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks):
 
 ```python static
 import torch
@@ -184,7 +249,7 @@ for box, label, score in zip(result["boxes"], result["labels"], result["scores"]
 
 The layer before a pretrained network's output is an **embedding**: a vector that summarises the image. Images that look alike get nearby vectors, which makes embeddings useful for search ("find photos like this one"), clustering, deduplication, and as features for a small model trained on your own labels. This is transfer learning without any fine-tuning.
 
-Transfer works when the pretraining data was large and varied (millions of photos), so its features are general. When the source task is narrow, its features can be worse than starting from raw pixels; that's why you start from a model trained on a broad dataset, as in lesson 8.
+Transfer works when the pretraining data was large and varied (millions of photos), so its features are general. When the source task is narrow, its features can be worse than starting from raw pixels; that's why you start from a model trained on a broad dataset, as in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks).
 
 Models such as **CLIP** are trained on hundreds of millions of images paired with captions, so images and text share one embedding space. That allows **zero-shot classification**: describe the classes in words, and pick the description whose embedding is closest to the image's. No training at all:
 
@@ -251,18 +316,18 @@ Work out which block of the output receives pixels and which block of the input 
 `max(dy, 0)` and `min(dy, 0)` let one expression handle both directions: output rows are `max(dy, 0):h + min(dy, 0)` and input rows are `max(-dy, 0):h - max(dy, 0)`.
 :::
 
-:::exercise cv-iou Intersection over union
+:::exercise cv-iou Intersection over union and one-to-one matching
 Boxes are tuples `(x1, y1, x2, y2)` with `x1 < x2` and `y1 < y2`. Write:
 
 - `iou(a, b)`: the area of the overlap divided by the area of the union (`area(a) + area(b) - overlap`). Boxes that don't overlap, or only touch at an edge, have IoU 0.
-- `match_rate(predicted, truth, threshold=0.5)`: the fraction of true boxes that have at least one predicted box with IoU at least `threshold`. Return 0.0 if there are no true boxes.
+- `match_counts(predicted, scores, truth, threshold=0.5)`: match predictions to true boxes **one to one**. Go through the predictions from the highest score to the lowest; each takes the unclaimed true box with which it has the highest IoU, if that IoU is at least `threshold` (a true positive), otherwise it's a false positive. Return `(true_positives, false_positives, misses)`, where misses are true boxes nobody claimed.
 
 @@starter
 def iou(a, b):
     return 0.0
 
-def match_rate(predicted, truth, threshold=0.5):
-    return 0.0
+def match_counts(predicted, scores, truth, threshold=0.5):
+    return 0, 0, len(truth)
 
 @@solution
 def iou(a, b):
@@ -274,25 +339,27 @@ def iou(a, b):
     area = lambda box: (box[2] - box[0]) * (box[3] - box[1])
     return overlap / (area(a) + area(b) - overlap)
 
-def match_rate(predicted, truth, threshold=0.5):
-    if not truth:
-        return 0.0
-    found = sum(any(iou(p, t) >= threshold for p in predicted) for t in truth)
-    return found / len(truth)
+def match_counts(predicted, scores, truth, threshold=0.5):
+    claimed, tp, fp = set(), 0, 0
+    for i in sorted(range(len(predicted)), key=lambda k: -scores[k]):
+        best, best_j = 0.0, None
+        for j, t in enumerate(truth):
+            if j not in claimed and iou(predicted[i], t) > best:
+                best, best_j = iou(predicted[i], t), j
+        if best_j is not None and best >= threshold:
+            claimed.add(best_j)
+            tp += 1
+        else:
+            fp += 1
+    return tp, fp, len(truth) - len(claimed)
 
 @@tests
 import math
 
-def test_identical():
-    """A box matches itself perfectly"""
+def test_iou_values():
+    """Identical, half-overlapping and contained boxes"""
     assert iou((0, 0, 10, 10), (0, 0, 10, 10)) == 1.0
-
-def test_partial():
-    """Two 10x10 boxes overlapping by half"""
     assert math.isclose(iou((0, 0, 10, 10), (5, 0, 15, 10)), 50 / 150)
-
-def test_contained():
-    """A small box inside a big one"""
     assert math.isclose(iou((0, 0, 10, 10), (2, 2, 4, 4)), 4 / 100)
 
 def test_disjoint_and_touching():
@@ -300,15 +367,68 @@ def test_disjoint_and_touching():
     assert iou((0, 0, 1, 1), (2, 2, 3, 3)) == 0.0
     assert iou((0, 0, 1, 1), (1, 0, 2, 1)) == 0.0
 
-def test_match_rate():
-    """Two of three true boxes are found"""
+def test_duplicates_are_false_positives():
+    """Two boxes on one object: the more confident is a hit, the other a false positive"""
+    truth = [(0, 0, 10, 10)]
+    assert match_counts([(0, 0, 10, 10), (1, 0, 10, 10)], [0.6, 0.9], truth) == (1, 1, 0)
+
+def test_one_box_cannot_claim_two_objects():
+    """A big box over two small objects matches at most one, and the other is missed"""
+    truth = [(0, 0, 10, 10), (0, 0, 10, 11)]
+    assert match_counts([(0, 0, 10, 10)], [0.9], truth) == (1, 0, 1)
+
+def test_counts_and_empty():
+    """Hits, a false alarm and a miss; no predictions means every truth is missed"""
     truth = [(0, 0, 10, 10), (20, 20, 30, 30), (50, 50, 60, 60)]
     predicted = [(1, 1, 10, 10), (21, 19, 31, 29), (80, 80, 90, 90)]
-    assert math.isclose(match_rate(predicted, truth), 2 / 3)
-    assert match_rate(predicted, []) == 0.0
+    assert match_counts(predicted, [0.9, 0.8, 0.7], truth) == (2, 1, 1)
+    assert match_counts([], [], truth) == (0, 0, 3)
 
 @@hint
-The overlap's width is `min(right edges) - max(left edges)`; if that's zero or negative, the boxes don't overlap.
+Sort the prediction indexes by score, highest first, and keep a set of the truth indexes already claimed. For each prediction, look only at unclaimed truths.
+:::
+
+:::exercise cv-nms Non-maximum suppression
+Write `nms(boxes, scores, threshold=0.5)` using the `iou` idea above (define it again in your answer). Repeatedly keep the highest-scoring remaining box and remove every remaining box whose IoU with it is **at least** `threshold`. Return the indexes of the kept boxes, highest score first, as a list of ints. Equal scores may be kept in either order.
+
+@@starter
+def nms(boxes, scores, threshold=0.5):
+    return list(range(len(boxes)))
+
+@@solution
+def iou(a, b):
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    overlap = width * height
+    area = lambda box: (box[2] - box[0]) * (box[3] - box[1])
+    return overlap / (area(a) + area(b) - overlap)
+
+def nms(boxes, scores, threshold=0.5):
+    order = sorted(range(len(boxes)), key=lambda i: -scores[i])
+    keep = []
+    while order:
+        best = order.pop(0)
+        keep.append(best)
+        order = [i for i in order if iou(boxes[best], boxes[i]) < threshold]
+    return keep
+
+@@tests
+def test_removes_duplicates():
+    """Three boxes on one object and one elsewhere: two survive"""
+    boxes = [(0, 0, 10, 10), (1, 1, 10, 10), (0, 0, 9, 10), (50, 50, 60, 60)]
+    assert nms(boxes, [0.7, 0.9, 0.8, 0.5]) == [1, 3]
+
+def test_threshold_matters():
+    """Boxes overlapping by IoU 1/3 survive at 0.5 but not at 0.3"""
+    boxes = [(0, 0, 10, 10), (5, 0, 15, 10)]
+    assert nms(boxes, [0.9, 0.8], 0.5) == [0, 1]
+    assert nms(boxes, [0.9, 0.8], 0.3) == [0]
+
+def test_empty():
+    """No boxes, nothing kept"""
+    assert nms([], []) == []
 :::
 
 :::quiz cv-practice-check Quick check
@@ -323,6 +443,12 @@ The overlap's width is `min(right edges) - max(left edges)`; if that's zero or n
 - [x] It learned a shortcut tied to the original clinic's images, such as a ruler, a stain or the camera
 - [ ] It needed more epochs
 > Test on images from a different source before trusting a vision model in a new setting.
+
+? A defect detector's raw output scores mAP 0.45, with several boxes on most defects. What should you check first?
+- [x] Whether non-maximum suppression ran: unsuppressed duplicates count as false positives and drag AP down
+- [ ] Whether the model needs more layers
+- [ ] Whether IoU should be computed on the image's colour channels
+> Each true object can be claimed once; the extra boxes are false positives.
 
 ? A predicted box overlaps a true box, covering 40 units out of a combined (union) area of 100. Is it a match at the usual threshold?
 - [ ] Yes

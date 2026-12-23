@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Training loops, validation and early stopping
 #
-# Companion notebook for **Phase 7, lesson 7** of the PyPath course.
+# Companion notebook for the **Training loops, validation and early stopping** lesson in Phase 7 of the PyPath course.
 #
 # Choose *Runtime → Change runtime type → T4 GPU* first. On a CPU, training takes a few minutes.
 
@@ -155,18 +155,34 @@ print("restored model test accuracy:", round(evaluate(restored, test_loader, nn.
 # %% [markdown]
 # ## Exercises
 #
-# **Exercise 1.** Write a `Dataset` for a pandas DataFrame: `HousesDataset(df)` should return
-# `(features, price)` where `features` is a float32 tensor of the columns
-# `size_sqm, bedrooms, bathrooms, age_years, distance_km, has_garden`, and `price` is a float32
-# scalar tensor of the price in thousands.
+# **Exercise 1.** Write a `Dataset` for a pandas DataFrame: `HousesDataset(df, mean=None, std=None)` should
+# return `(features, price)` where `features` is a float32 tensor of the columns
+# `size_sqm, bedrooms, bathrooms, age_years, distance_km, has_garden`, **standardised** as
+# `(x - mean) / std`, and `price` is a float32 scalar tensor of the price in thousands. If `mean` and `std`
+# aren't given, compute them per column from `df` and keep them as `self.mean` and `self.std`, so the
+# validation and test sets can reuse the training set's values.
 
 # %%
 houses = pd.read_csv(DATA_URL + "houses.csv")
 
+
+def _check_houses(cls):
+    train, rest = cls(houses.iloc[:600]), houses.iloc[600:]
+    test = cls(rest, mean=train.mean, std=train.std)
+    X_train = torch.stack([train[i][0] for i in range(len(train))])
+    x0 = (rest.iloc[0][cls.COLUMNS].to_numpy(dtype="float32") - train.mean) / train.std
+    return (len(train) == 600 and len(test) == 200 and train[0][0].shape == (6,)
+            and train[0][0].dtype == torch.float32
+            and torch.allclose(X_train.mean(0), torch.zeros(6), atol=1e-4)
+            and torch.allclose(X_train.std(0, unbiased=False), torch.ones(6), atol=1e-3)
+            and torch.allclose(test[0][0], torch.tensor(x0, dtype=torch.float32), atol=1e-5)
+            and abs(test[0][1].item() - rest["price"].iloc[0] / 1000) < 1e-3)
+
+
 class HousesDataset(Dataset):
     COLUMNS = ["size_sqm", "bedrooms", "bathrooms", "age_years", "distance_km", "has_garden"]
 
-    def __init__(self, df):
+    def __init__(self, df, mean=None, std=None):
         ...  # YOUR CODE HERE
 
     def __len__(self):
@@ -176,9 +192,7 @@ class HousesDataset(Dataset):
         ...  # YOUR CODE HERE
 
 # %%
-check("Exercise 1", lambda: len(HousesDataset(houses)) == 800
-      and HousesDataset(houses)[0][0].shape == (6,) and HousesDataset(houses)[0][0].dtype == torch.float32
-      and abs(HousesDataset(houses)[0][1].item() - houses["price"].iloc[0] / 1000) < 1e-3)
+check("Exercise 1", lambda: _check_houses(HousesDataset))
 
 # %% [markdown]
 # **Exercise 2.** Write `accuracy(logits, labels)` that returns the fraction of rows whose
@@ -204,8 +218,11 @@ check("Exercise 2", lambda: abs(accuracy(torch.tensor([[2.0, 1.0], [0.0, 3.0], [
 class HousesDataset(Dataset):
     COLUMNS = ["size_sqm", "bedrooms", "bathrooms", "age_years", "distance_km", "has_garden"]
 
-    def __init__(self, df):
-        self.X = torch.tensor(df[self.COLUMNS].to_numpy(), dtype=torch.float32)
+    def __init__(self, df, mean=None, std=None):
+        X = df[self.COLUMNS].to_numpy(dtype="float32")
+        self.mean = X.mean(axis=0) if mean is None else mean
+        self.std = X.std(axis=0) if std is None else std
+        self.X = torch.tensor((X - self.mean) / self.std, dtype=torch.float32)
         self.y = torch.tensor(df["price"].to_numpy() / 1000, dtype=torch.float32)
 
     def __len__(self):
@@ -219,8 +236,6 @@ def accuracy(logits, labels):
     return (logits.argmax(dim=1) == labels).float().mean().item()
 
 
-check("Exercise 1", lambda: len(HousesDataset(houses)) == 800
-      and HousesDataset(houses)[0][0].shape == (6,) and HousesDataset(houses)[0][0].dtype == torch.float32
-      and abs(HousesDataset(houses)[0][1].item() - houses["price"].iloc[0] / 1000) < 1e-3)
+check("Exercise 1", lambda: _check_houses(HousesDataset))
 check("Exercise 2", lambda: abs(accuracy(torch.tensor([[2.0, 1.0], [0.0, 3.0], [1.0, 0.0]]),
                                          torch.tensor([0, 1, 1])) - 2 / 3) < 1e-6)

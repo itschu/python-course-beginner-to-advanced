@@ -141,6 +141,97 @@ print(f"combined odds {acca.combined_odds:.2f}, potential return {acca.stake * a
 
 `model_validate` builds a model from a dict (such as parsed JSON); nested dicts become nested models automatically.
 
+## Money: Decimal, not float
+
+A refund of £12.10 sent as the float `12.1` is already slightly wrong in binary, and sums of such amounts drift. For money, use integer pence (`amount_pence: int = Field(gt=0)`), as the rest of the course does, or `Decimal`, which Pydantic validates with a maximum number of digits and decimal places:
+
+```python
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+class Refund(BaseModel):
+    order_id: int
+    amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    currency: Literal["GBP", "EUR"]
+
+r = Refund(order_id=1, amount="12.10", currency="GBP")
+print(repr(r.amount), r.model_dump_json())                  # serialised as a string, so no precision is lost
+for bad in ["12.105", "-1", "1e9", "twelve"]:
+    try:
+        Refund(order_id=1, amount=bad, currency="GBP")
+    except ValidationError as e:
+        print(f"{bad!r:9} -> {e.errors()[0]['msg']}")
+```
+
+`decimal_places=2` rejects fractions of a penny instead of silently rounding them, and the JSON output uses a string (`"12.10"`) so the client's float parser can't spoil it. Agree the format with your API's clients: integer minor units are the simplest to get right in every language.
+
+## Refusing unknown fields
+
+By default Pydantic **ignores** fields it doesn't know. That hides mistakes: a client that sends `"marketing_optin": true` (a typo) gets a 200, and the customer's choice is silently lost. It also lets callers probe for fields such as `"is_admin": true` without any sign that they're wasting their time. `extra="forbid"` turns unknown fields into validation errors:
+
+```python
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+class Lenient(BaseModel):
+    email: str
+    marketing_opt_in: bool = False
+
+class Strict(Lenient):
+    model_config = ConfigDict(extra="forbid")
+
+body = {"email": "sam@example.com", "marketing_optin": True, "is_admin": True}
+print(Lenient.model_validate(body))
+try:
+    Strict.model_validate(body)
+except ValidationError as e:
+    print([(err["loc"][0], err["msg"]) for err in e.errors()])
+```
+
+Forbid extras on **input** models. The defence against "mass assignment" (a client setting `is_admin` or `balance` by adding it to the body) is the separate input model itself, which simply doesn't have those fields; `extra="forbid"` makes the attempt visible. Keep output models and models that read other services' responses lenient, so a new field upstream doesn't break you.
+
+## One field decides the shape: discriminated unions
+
+A checkout accepts a card, a bank transfer or a voucher, each with different fields. Model each variant, give each a `Literal` tag, and tell Pydantic which field holds the tag:
+
+```python
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+class Card(BaseModel):
+    method: Literal["card"]
+    token: str
+
+class BankTransfer(BaseModel):
+    method: Literal["bank_transfer"]
+    sort_code: str = Field(pattern=r"^\d{2}-\d{2}-\d{2}$")
+    account_number: str = Field(pattern=r"^\d{8}$")
+
+class Voucher(BaseModel):
+    method: Literal["voucher"]
+    code: str
+
+Payment = Annotated[Card | BankTransfer | Voucher, Field(discriminator="method")]
+
+class Checkout(BaseModel):
+    order_id: int
+    payment: Payment
+
+c = Checkout.model_validate({"order_id": 7, "payment": {"method": "voucher", "code": "SPRING10"}})
+print(type(c.payment).__name__, c.payment)
+
+bad = {"method": "bank_transfer", "sort_code": "20-00-00"}
+for label, union in [("plain union", Card | BankTransfer | Voucher), ("discriminated", Payment)]:
+    try:
+        TypeAdapter(union).validate_python(bad)
+    except ValidationError as e:
+        print(f"{label}: {len(e.errors())} error(s):", [".".join(map(str, err["loc"])) + ": " + err["msg"] for err in e.errors()])
+```
+
+Without the discriminator, Pydantic tries every variant and reports why each one failed, five errors for one missing field. With it, Pydantic reads `method`, validates only against `BankTransfer`, and reports the one real problem; it's also faster, and the OpenAPI schema tells clients which fields go with which method. Your code then branches on the type (`match c.payment:` with `case Card():` and so on), and type checkers know which fields exist in each branch.
+
 ## Serialising: models back to data
 
 ```python
@@ -195,7 +286,7 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="h
     print(r.status_code, [e["loc"][-1] for e in r.json()["detail"]])
 ```
 
-The stored record has a password hash and an admin flag, but the response contains only `id` and `email`. (Lesson 6 covers hashing passwords properly. For real email validation, Pydantic's `EmailStr` needs the extra `email-validator` package.)
+The stored record has a password hash and an admin flag, but the response contains only `id` and `email`. ([Authentication and security](/learn/backend/authentication-and-security) covers hashing passwords properly. For real email validation, Pydantic's `EmailStr` needs the extra `email-validator` package.)
 
 ## Practice
 
@@ -314,6 +405,103 @@ async def test_not_found():
         assert (await client.get("/bets/99")).status_code == 404
 :::
 
+:::exercise pyd-delivery Delivery options with a discriminated union
+A grocery delivery service offers three ways to receive an order. Write the models:
+
+- `HomeDelivery`: `kind` is `"home"`, `postcode` (a string of 5 to 8 characters) and `slot` (one of `"morning"`, `"afternoon"`, `"evening"`);
+- `Locker`: `kind` is `"locker"`, `locker_id` (an integer greater than 0);
+- `Collection`: `kind` is `"collect"`, `store_id` (an integer greater than 0);
+- `Order`: `order_id` (int), `tip` (a `Decimal` of at least 0 with at most 2 decimal places, default `Decimal("0")`) and `delivery`, which is one of the three, chosen by `kind`.
+
+`Order` must reject fields it doesn't know. The tests check that an invalid delivery reports **one** error, about the chosen option only, which needs `Field(discriminator="kind")`.
+
+@@starter
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+class Order(BaseModel):
+    order_id: int
+    delivery: dict
+
+@@solution
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+class HomeDelivery(BaseModel):
+    kind: Literal["home"]
+    postcode: str = Field(min_length=5, max_length=8)
+    slot: Literal["morning", "afternoon", "evening"]
+
+class Locker(BaseModel):
+    kind: Literal["locker"]
+    locker_id: int = Field(gt=0)
+
+class Collection(BaseModel):
+    kind: Literal["collect"]
+    store_id: int = Field(gt=0)
+
+class Order(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order_id: int
+    tip: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)
+    delivery: Annotated[HomeDelivery | Locker | Collection, Field(discriminator="kind")]
+
+@@tests
+from decimal import Decimal
+from pydantic import ValidationError
+
+def _errors(data):
+    try:
+        Order.model_validate(data)
+    except ValidationError as e:
+        return e.errors()
+    return []
+
+def test_each_option():
+    """Each kind becomes the right model"""
+    home = Order.model_validate({"order_id": 1, "delivery": {"kind": "home", "postcode": "LS6 2AB", "slot": "evening"}})
+    locker = Order.model_validate({"order_id": 2, "delivery": {"kind": "locker", "locker_id": 31}})
+    collect = Order.model_validate({"order_id": 3, "tip": "1.50", "delivery": {"kind": "collect", "store_id": 4}})
+    assert type(home.delivery).__name__ == "HomeDelivery" and home.delivery.slot == "evening"
+    assert type(locker.delivery).__name__ == "Locker" and locker.delivery.locker_id == 31
+    assert type(collect.delivery).__name__ == "Collection" and collect.tip == Decimal("1.50")
+    assert home.tip == Decimal("0")
+
+def test_one_error_for_the_chosen_option():
+    """A locker without locker_id gives exactly one error, about locker_id"""
+    errs = _errors({"order_id": 2, "delivery": {"kind": "locker"}})
+    assert len(errs) == 1, f"{len(errs)} errors: is the union discriminated on 'kind'? {errs}"
+    assert errs[0]["loc"][-1] == "locker_id"
+
+def test_bad_values():
+    """Bad slots, postcodes, ids and unknown kinds are rejected"""
+    assert _errors({"order_id": 1, "delivery": {"kind": "home", "postcode": "LS6 2AB", "slot": "night"}})
+    assert _errors({"order_id": 1, "delivery": {"kind": "home", "postcode": "LS6", "slot": "morning"}})
+    assert _errors({"order_id": 1, "delivery": {"kind": "locker", "locker_id": 0}})
+    assert _errors({"order_id": 1, "delivery": {"kind": "drone"}})
+
+def test_tip_rules():
+    """Tips can't be negative or have fractions of a penny"""
+    ok = {"kind": "collect", "store_id": 4}
+    assert _errors({"order_id": 1, "tip": "-1", "delivery": ok})
+    assert _errors({"order_id": 1, "tip": "0.505", "delivery": ok})
+
+def test_unknown_fields_rejected():
+    """Order refuses fields it doesn't define"""
+    errs = _errors({"order_id": 1, "delivery": {"kind": "locker", "locker_id": 3}, "discount_pence": 500})
+    assert errs and errs[0]["type"] == "extra_forbidden", f"unknown field accepted or wrong error: {errs}"
+
+@@hint
+Give each option a `kind: Literal[...]` field, then `delivery: Annotated[HomeDelivery | Locker | Collection, Field(discriminator="kind")]`.
+
+@@hint
+`model_config = ConfigDict(extra="forbid")` on `Order`, and `tip: Decimal = Field(default=Decimal("0"), ge=0, decimal_places=2)`.
+:::
+
 :::quiz pyd-quiz Quick check
 ? A client sends `{"stake": "10"}` to a model with `stake: float`. In Pydantic's default mode, what happens?
 - [x] It's converted to the float 10.0
@@ -332,6 +520,12 @@ async def test_not_found():
 - [ ] Output models make responses faster
 - [ ] FastAPI can't return dicts
 > It prevents accidental leaks such as password hashes.
+
+? A client sends `{"email": "a@b.com", "newsletter_optin": true}` to a model whose field is called `newsletter_opt_in`. With Pydantic's defaults, what happens?
+- [ ] A validation error about the unknown field
+- [x] The unknown field is ignored, the opt-in stays `False`, and the request succeeds
+- [ ] Pydantic guesses the intended field
+> Silent data loss. `model_config = ConfigDict(extra="forbid")` turns the typo into a 422 the client will notice.
 
 ? What does `Model.model_validate(data)` do?
 - [x] Builds and validates a model from a dict, including nested dicts

@@ -5,21 +5,21 @@ minutes: 50
 kind: lesson
 ---
 
-Real data is full of text: team names, dates, file paths, product reviews. Most of it is messy. This lesson gives you the tools to pull text apart and clean it up.
+Real data is full of text: customer names, addresses, dates, file paths, product reviews, log messages. Most of it is messy. This lesson gives you the tools to pull text apart and clean it up.
 
 ## Indexing: one character at a time
 
 A string is a sequence of characters. Each has a position, its **index**, starting from **0**:
 
 ```python
-team = "Ashford"
-print(team[0])     # first character
-print(team[1])
-print(team[-1])    # negative indexes count from the end
-print(len(team))   # number of characters
+city = "Bristol"
+print(city[0])     # first character
+print(city[1])
+print(city[-1])    # negative indexes count from the end
+print(len(city))   # number of characters
 ```
 
-| Character | A | s | h | f | o | r | d |
+| Character | B | r | i | s | t | o | l |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Index | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
 | Negative index | -7 | -6 | -5 | -4 | -3 | -2 | -1 |
@@ -27,8 +27,8 @@ print(len(team))   # number of characters
 Asking for an index that doesn't exist is an error:
 
 ```python expect-error
-team = "Ashford"
-print(team[7])
+city = "Bristol"
+print(city[7])
 ```
 
 ## Slicing: pieces of a string
@@ -67,16 +67,35 @@ print(name)
 A **method** is a function that belongs to a value. You call it with a dot: `value.method()`. Strings have lots of useful ones:
 
 ```python
-raw = "   Ashford CITY  "
+raw = "   north YORKSHIRE  "
 
 print(raw.strip())            # remove spaces at both ends
 print(raw.lower())            # lowercase
 print(raw.upper())            # UPPERCASE
 print(raw.strip().title())    # Capitalise Each Word
-print(raw.replace("CITY", "Town"))
+print(raw.replace("north", "South"))
 ```
 
 Notice `raw.strip().title()`: methods can be **chained**, each one working on the result of the last.
+
+`.title()` is handy for simple place names, but it doesn't know English, let alone other languages. It capitalises the first letter after *anything* that isn't a letter, and lowercases everything else:
+
+```python
+print("o'neil's café".title())    # O'Neil'S Café
+print("fairhaven FC".title())     # Fairhaven Fc
+print("mcdonald".title())         # Mcdonald
+```
+
+So don't "fix" people's or companies' names with it: store what they typed (stripped of extra spaces), and if you need to compare names, compare `.casefold()` versions (a stronger `.lower()` made for comparisons).
+
+Prefixes and suffixes have their own methods. Use `removeprefix` and `removesuffix`, not `strip`, which removes any of the *characters* you give it, from both ends:
+
+```python
+code = "INV-VIN42"
+print(code.removeprefix("INV-"))       # VIN42: removes the exact prefix, once
+print(code.lstrip("INV-"))             # 42: removes I, N, V and - characters until something else!
+print("q3_report.csv".removesuffix(".csv"))
+```
 
 Searching:
 
@@ -93,14 +112,14 @@ print(review.endswith("again"))
 
 ## Splitting and joining
 
-`split` breaks a string into a **list** of parts; `join` does the reverse. You'll meet lists properly in lesson 7, but they're easy to use already:
+`split` breaks a string into a **list** of parts; `join` does the reverse. You'll meet lists properly in [Lists and tuples](/learn/python-foundations/lists-and-tuples), but they're easy to use already:
 
 ```python
-line = "Ashford City,2,1,Bramley Rovers"
+line = "SHP-1042,Leeds,Truro,3"
 parts = line.split(",")
 print(parts)
-print(parts[0])          # the home team
-print(int(parts[1]))     # home goals, converted to a number
+print(parts[0])          # the shipment id
+print(int(parts[3]))     # the number of parcels, converted to a number
 
 words = ["machine", "learning", "is", "fun"]
 print(" ".join(words))
@@ -113,7 +132,34 @@ print("-".join(words))
 print("  too    many   spaces ".split())
 ```
 
-This is exactly how CSV files (comma-separated values) are read, one line at a time. Python's `csv` module handles the tricky cases for you, and you'll use it in lesson 12.
+This is exactly how CSV files (comma-separated values) are read, one line at a time. Python's `csv` module handles the tricky cases for you, and you'll use it in [Files, CSV, JSON and modules](/learn/python-foundations/files-and-modules).
+
+## Repeating and joining with + and *
+
+`+` joins strings and `*` repeats one, which is handy for quick text layouts:
+
+```python
+print("ab" * 3)
+print("=" * 20)
+title = "Quarterly sales"
+print(title)
+print("-" * len(title))      # an underline exactly as long as the title
+print("5" * 2)               # "55": repetition, not arithmetic, because "5" is text
+print(int("5") * 2)          # 10
+```
+
+## Unicode: more than English letters
+
+Python strings are **Unicode**: any character from any language, plus symbols and emoji. `len` counts characters, and the case methods know other alphabets:
+
+```python
+print(len("café"), "café".upper())
+print("Straße".upper())                               # STRASSE: one character became two
+print("Straße".casefold() == "STRASSE".casefold())    # casefold() is the right tool for comparing
+print("Zoë 🎉 Ölçek 東京")
+```
+
+On disk and over the network, characters are stored as bytes using an **encoding**, almost always UTF-8. You'll see why that matters, and what goes wrong when the encoding is wrong, in [Files, CSV, JSON and modules](/learn/python-foundations/files-and-modules) and [Dates, text and automation](/learn/python-foundations/dates-text-and-automation).
 
 ## Special characters
 
@@ -124,9 +170,9 @@ print("Line one\nLine two")
 print("Name\tGoals")
 print("She said \"hi\"")
 
-report = """Match report
-------------
-A thrilling game."""
+report = """Delivery note
+-------------
+3 parcels, signed for at reception."""
 print(report)
 ```
 
@@ -135,18 +181,19 @@ print(report)
 You can set a width and alignment inside f-string braces: `<` left, `>` right, `^` centre. Great for tables:
 
 ```python
-print(f"{'Team':<20}{'Pts':>5}")
-print(f"{'Ashford City':<20}{78:>5}")
-print(f"{'Bramley Rovers':<20}{71:>5}")
-print(f"{'Fairhaven FC':<20}{9:>5}")
+print(f"{'Product':<20}{'Stock':>6}")
+print(f"{'Espresso beans':<20}{78:>6}")
+print(f"{'Green tea':<20}{1205:>6}")
+print(f"{'Flapjack':<20}{9:>6}")
+print(f"{'TOTAL':^26}")
 ```
 
 ## Practice
 
-:::exercise clean-name Clean a team name
-Names typed by people are messy. Complete `clean_name(raw)` so it removes spaces at the start and end and capitalises each word.
+:::exercise clean-name Clean a place name
+Place names typed into a delivery form are messy. Complete `clean_name(raw)` so it removes spaces at the start and end and capitalises each word.
 
-`clean_name("  ashford CITY ")` should return `"Ashford City"`.
+`clean_name("  north YORKSHIRE ")` should return `"North Yorkshire"`. (`.title()` is fine for simple place names like these; remember its limits for anything with apostrophes or initials.)
 
 @@starter
 def clean_name(raw):
@@ -158,16 +205,16 @@ def clean_name(raw):
 
 @@tests
 def test_messy():
-    """'  ashford CITY ' becomes 'Ashford City'"""
-    assert clean_name("  ashford CITY ") == "Ashford City", f"got {clean_name('  ashford CITY ')!r}"
+    """'  north YORKSHIRE ' becomes 'North Yorkshire'"""
+    assert clean_name("  north YORKSHIRE ") == "North Yorkshire", f"got {clean_name('  north YORKSHIRE ')!r}"
 
 def test_already_clean():
     """A clean name stays the same"""
-    assert clean_name("Fairhaven Fc") == "Fairhaven Fc"
+    assert clean_name("Milton Keynes") == "Milton Keynes"
 
 def test_lowercase():
-    """'glenwood wanderers' becomes 'Glenwood Wanderers'"""
-    assert clean_name("glenwood wanderers") == "Glenwood Wanderers"
+    """'glenwood park' becomes 'Glenwood Park'"""
+    assert clean_name("glenwood park") == "Glenwood Park"
 
 @@hint
 Chain two methods: one removes the outer spaces and one capitalises each word.
@@ -314,6 +361,17 @@ def test_extra_spaces():
 - [x] "ada"
 - [ ] "ADA"
 > Strings are immutable. `upper()` returns a new string, which was thrown away. You'd need `name = name.upper()`.
+
+? What does `"-" * 3 + "|"` produce?
+- [ ] An error
+- [x] `"---|"`
+- [ ] `"-|-|-|"`
+> `*` repeats the string, then `+` joins the result to `"|"`.
+
+? A product code is `"SKU-KUS9"`. Which call gives `"KUS9"`?
+- [x] `code.removeprefix("SKU-")`
+- [ ] `code.lstrip("SKU-")`
+> `lstrip` removes any of the characters S, K, U and -, so it eats the `KUS` too and returns `"9"`.
 
 ? Which expression is True?
 - [x] `"cat" in "concatenate"`

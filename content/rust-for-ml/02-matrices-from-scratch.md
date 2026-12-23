@@ -74,7 +74,7 @@ fn main() {
 }
 ```
 
-Implementing the `Index` and `IndexMut` traits gives `Matrix` the `m[(r, c)]` syntax. That's operator overloading again, like `Add` in Phase 10.
+Implementing the `Index` and `IndexMut` traits gives `Matrix` the `m[(r, c)]` syntax. That's operator overloading again, like `Add` in Phase 11.
 
 ## Matrix multiplication
 

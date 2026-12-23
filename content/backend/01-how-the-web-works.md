@@ -62,7 +62,10 @@ print("https://api.example.com/search?" + urlencode({"team": "Fairhaven FC", "li
 | `PATCH` | Change part of a resource | `PATCH /teams/7` with `{"stadium": "New Park"}` |
 | `DELETE` | Delete | `DELETE /bets/42` |
 
-`GET`, `PUT` and `DELETE` are meant to be **idempotent**: doing them twice has the same effect as once. `POST` isn't: posting a bet twice places two bets.
+Two properties of methods matter in practice:
+
+- **Safe** methods (`GET`, `HEAD`, `OPTIONS`) only read. Browsers prefetch links, caches replay requests and crawlers follow every URL they find, all on the assumption that a `GET` changes nothing. Incidental writes such as an access log are fine; anything the product relies on is not. A prediction service that records every prediction it makes, so the model can be evaluated later, should take those requests as `POST`: otherwise a crawler, or a browser prefetching a link, adds rows to the record. That's why the course's companion project uses `POST /predictions`.
+- **Idempotent** methods (`GET`, `PUT`, `DELETE`, and the safe ones) have the same effect whether you send them once or several times, so a client can retry them after a timeout. `POST` isn't: posting a bet twice places two bets. ([Schema design and transactions](/learn/backend/schema-design-and-transactions) shows how idempotency keys make a `POST` safe to retry.)
 
 ## Status codes
 

@@ -10,7 +10,7 @@ You've trained a model in Python. How does it get into a Rust program? There are
 
 ## Route 1: export the numbers
 
-A linear or logistic model is just a handful of numbers: the scaler's means and standard deviations, the weights and the biases. Export them in a simple format and re-implement `predict` in Rust (a few lines, as you've seen). This is also how most models reach a **microcontroller** (Phase 13), where there's no room for a general runtime.
+A linear or logistic model is just a handful of numbers: the scaler's means and standard deviations, the weights and the biases. Export them in a simple format and re-implement `predict` in Rust (a few lines, as you've seen). This is also how most models reach a **microcontroller** (Phase 14), where there's no room for a general runtime.
 
 Run this Python cell to train a small model and export it as text:
 

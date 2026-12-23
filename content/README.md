@@ -13,7 +13,8 @@ lessons in `content/mobile/<phase-slug>/`. Every course is registered in `conten
 unique across courses, because they're the first half of every lesson's progress key. See
 [React Native lessons](#react-native-lessons-the-mobile-course) below.
 
-After editing, run `npm run validate` to execute every example and exercise.
+After editing, run `npm run validate` to execute every example and exercise. See
+[Checking lessons](#checking-lessons) for the faster ways to check one phase or lesson.
 
 ## Frontmatter
 
@@ -25,6 +26,7 @@ minutes: 40
 kind: lesson        # lesson | project | checkpoint
 colab: notebooks/07-02-pytorch-tensors.ipynb   # optional "Open in Colab" button
 language: rust      # optional: the language of this lesson's exercises: python (default), rust or tsx
+crates: true        # optional, Rust only: the lesson's Rust exercises and cells may use crates (see Rust cells)
 ---
 ```
 
@@ -65,14 +67,44 @@ fn main() {
 }
 ```
 
+```rust crates
+// Runnable, and may use the crates listed below (the Playground has them)
+use serde::Serialize;
+```
+
 ```rust static
-// Highlighted only: code that needs crates from crates.io, or a microcontroller
+// Highlighted only: code that needs other crates, several files, or a microcontroller
 ```
 ````
 
-`expect-error` and `expect-warning` work as for Python. Runnable Rust needs a `fn main()`, may only use the
-standard library, and must compile without warnings (the validator compiles it with the local `rustc`, edition 2024).
-A lesson can mix Python and Rust cells.
+`expect-error` and `expect-warning` work as for Python. Runnable Rust needs a `fn main()` and must compile without
+warnings (the validator compiles it with the local `rustc`, edition 2024). A lesson can mix Python and Rust cells.
+
+Runnable Rust may only use the standard library unless it's marked `crates`: a cell with ```` ```rust crates ````, or
+every cell and exercise of a lesson with `crates: true` in its frontmatter (the only way to mark exercises). The
+validator fails unmarked code that uses a crate, and says how to fix it. Marked code may use these crates, at the
+versions and features the Rust Playground offers (December 2026), pinned in `scripts/rust-crates/Cargo.toml` and
+`Cargo.lock`:
+
+`anyhow`, `bytes`, `clap` (with `derive`), `csv`, `futures`, `itertools`, `rand`, `rayon`, `regex`, `serde` (with
+`derive`), `serde_json`, `thiserror`, `tokio` (`full`, including `#[tokio::main]` and `#[tokio::test]`), `toml`,
+`tracing` and `tracing-subscriber`.
+
+The Playground has hundreds more (https://play.rust-lang.org/meta/crates). To use one, add it to
+`scripts/rust-crates/Cargo.toml` with the Playground's exact version and features, run
+`cargo update --manifest-path scripts/rust-crates/Cargo.toml`, and validate the Rust lessons. The Playground does
+**not** have `axum`, `sqlx`, `criterion` or `proptest`, so code using them must be `static`; say in the text how to
+run it locally with Cargo.
+
+What we checked on the Playground (Rust 1.100.1, December 2026), with the same request `lib/rust-runner.ts` sends:
+a `#[tokio::main]` program with spawned tasks, a channel and `tokio::time::timeout`, a `serde` derive round trip
+through `serde_json`, and TCP over loopback all behave exactly as they do locally. **Loopback sockets work**:
+`std::net::TcpListener::bind("127.0.0.1:0")` (port 0 picks a free port), `accept`, and `TcpStream::connect` to that
+address from another thread, and the same with `tokio::net::TcpListener` and `TcpStream`, so a lesson or project can
+run a server and its client in one program. Two differences to keep in mind: the Playground has 4 CPU cores (Tokio
+starts 4 worker threads), so never print core or thread counts; and it uses a newer `rustc` than you may have
+locally, so code relying on a feature stabilised after your `rustc` will pass there but fail validation (update with
+`rustup update`). The Playground stops a run after about 45 seconds (`lib/rust-runner.ts`); the validator after 20.
 
 ### The MicroPython simulator
 
@@ -187,6 +219,111 @@ $$
 \text{EV} = p \times (o - 1) - (1 - p)
 $$
 ```
+
+## Links between lessons
+
+Lessons are renumbered as the course grows, so never write "lesson 7" or "lessons 7 and 8", in prose or in code
+comments: the validator rejects it. Link to a lesson by its title and URL instead, which is its folder and file name
+without the number:
+
+```markdown
+See [Hypothesis testing](/learn/math-for-ml/hypothesis-testing), and the [meme coin elective](/electives/meme-coin-trading).
+```
+
+In code comments, name the lesson: `# see the Strings lesson`. "Phase 5" is fine, as long as it's the right phase.
+The validator checks that every `/learn/<phase>/<lesson>` and `/electives/<elective>/<lesson>` link points to a
+lesson that exists. While a phase is being written, `--allow-missing-links` lists links to lessons that don't exist
+yet instead of failing.
+
+## Python packages
+
+Python cells can import the standard library and the packages Pyodide 314.0.7 ships (the version in
+`public/pyodide-worker.js`, listed in its [lock file](https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide-lock.json)).
+The browser downloads a package the first time a cell imports it, so the import must be in the cell's own code.
+`scripts/requirements.txt` pins the same versions for the validator. The ones lessons use:
+
+- numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, pydantic, fastapi, starlette, httpx, sqlalchemy,
+  pytest, bcrypt, and the standard library's sqlite3 and asyncio.
+- duckdb 1.5.1, polars 1.33.1, pyarrow 22.0.0, beautifulsoup4 4.14.3 with lxml 6.1.3, mypy 1.19.1, tiktoken 0.12.0,
+  xgboost 2.1.4 and lightgbm 4.6.0.
+
+What we found running these in Pyodide 314.0.7 (under Node.js, through `public/pyodide-harness.py`) and in the
+validator, December 2026:
+
+- **Download size.** The first import fetches the package: polars 18.3 MB, pyarrow 10.0 MB, duckdb 8.7 MB, mypy
+  6.6 MB, lxml 2.1 MB, lightgbm 0.8 MB, xgboost 0.7 MB, tiktoken 0.6 MB (pandas is 4.2 MB, scikit-learn 4.4 MB).
+  polars, duckdb and pyarrow each took 9 to 16 seconds to download and load in our test. Warn learners before the
+  first cell that uses one, and don't make a short exercise depend on polars or pyarrow just for convenience.
+- **One thread.** polars works, eager and lazy, with `pl.thread_pool_size()` equal to 1; duckdb reports 1 thread and
+  can query a pandas DataFrame by its variable name. Don't quote timings from these: locally they use every core.
+- **xgboost**: its scikit-learn interface (`XGBClassifier`) fails with "sklearn needs to be installed" unless the
+  cell also has `import sklearn`, because the browser only loads packages a cell imports.
+- **lightgbm**: fitting on a NumPy array and then predicting prints a scikit-learn "X does not have valid feature
+  names" warning, which fails validation. Fit and predict with DataFrames that have column names.
+- **mypy** in Pyodide is missing three of its dependencies, so `from mypy import api` fails unless the cell first
+  runs `import micropip; await micropip.install(["mypy-extensions", "typing-extensions", "pathspec"])`, which
+  downloads them from PyPI. The validator has no micropip and no network, so mypy cells must be `static` for now:
+  show the output in the text.
+- **tiktoken** imports, but `tiktoken.get_encoding(...)` downloads the encoding (1.7 MB for `cl100k_base`) from
+  openaipublic.blob.core.windows.net, which sends no CORS header, so browsers block it; the validator has no
+  network either. Make cells that load an encoding `static`.
+- **beautifulsoup4 with lxml** and **pyarrow** (including Parquet in memory) worked without caveats.
+
+On macOS, xgboost and lightgbm need the OpenMP runtime for the validator: `brew install libomp`.
+
+## Asyncio, threads, processes and time limits
+
+The browser runs Python on one thread, inside an event loop that is already running, and the validator mimics that.
+What works, checked in Pyodide 314.0.7 and in the validator:
+
+- **Top-level `await`** in cells and exercise code, and `async def test_...` functions in exercise tests.
+- **`asyncio.TaskGroup`**, **`asyncio.timeout()`**, **`asyncio.Queue`** (with `maxsize`, `join` and `task_done`),
+  `gather`, `create_task`, `except*` and `asyncio.sleep`. Sleeps take real time, in the browser too, so keep them
+  short (tens of milliseconds).
+- **`httpx.AsyncClient(transport=httpx.MockTransport(handler))`**, and FastAPI apps through
+  `httpx.ASGITransport`. Real network requests fail in the validator, so don't use them in runnable cells.
+
+What doesn't, and how to write around it:
+
+- **Don't call `asyncio.run()`**: use top-level `await`. The validator rejects it ("cannot be called from a running
+  event loop"). It did work in Pyodide under Node.js, which supports WebAssembly stack switching, but don't rely on
+  that in every browser.
+- **Await every task.** A task still running when a cell ends keeps running in the browser and prints into the
+  *next* run's output; the validator cancels it instead. A `TaskGroup` makes this impossible to forget.
+- **No threads.** `threading.Thread.start()` raises "can't start new thread". `asyncio.to_thread()` and
+  `loop.run_in_executor()` run the function straight away on the only thread, blocking the loop until it returns
+  (in the validator too), so they can't demonstrate offloading blocking work. Make such examples `static`, or say
+  plainly that the browser runs them one after another.
+- **No processes.** `subprocess` and `asyncio.create_subprocess_exec()` fail in the browser ("emscripten does not
+  support processes") and in the validator. Make them `static`.
+- **No servers.** Nothing can listen on a socket: `socket.bind()`/`listen()` and `asyncio.start_server()` fail in
+  the validator, and `asyncio.start_server()` crashed Pyodide outright in our test. Test servers in memory instead
+  (`ASGITransport`, `MockTransport`, or a fake reader and writer), and make real servers `static`. Rust lessons
+  *can* use loopback sockets (see Rust cells).
+- **Time limits.** The browser stops a run after 60 seconds (`lib/python-runner.ts`); the validator stops a cell after
+  180 seconds and fails a starter that takes more than 5 seconds to fail its tests. `asyncio.timeout()` uses the
+  event loop's real clock in both.
+
+## Checking lessons
+
+```bash
+export MPLCONFIGDIR=$PWD/.venv/mplconfig
+.venv/bin/python scripts/validate_content.py                          # everything
+.venv/bin/python scripts/validate_content.py --phase backend          # one phase
+.venv/bin/python scripts/validate_content.py --phase backend -k cach  # lessons whose path contains "cach"
+.venv/bin/python scripts/validate_content.py --no-run                 # syntax and links only (instant)
+.venv/bin/python scripts/validate_content.py --allow-missing-links    # while linked lessons are being written
+```
+
+Lessons are checked by several worker processes at once (`--jobs N`; by default a third of the CPU cores, at most
+4), longest first, with big phases split between workers. Each worker prints one line when it finishes, and every
+problem is listed at the end in course order. If a worker crashes, the lesson it was running is reported, and the
+lessons after it are checked by a new worker. `--jobs 1` checks everything in one process, as before; `--verbose`
+adds per-lesson timings. Lesson timings are saved in `scripts/.validate-timings.json` (not committed) to plan the
+next run.
+
+The first Rust check that needs crates builds them into `scripts/rust-crates/target/` (about 20 seconds and 200 MB,
+once); after that a `crates` cell compiles in about a second.
 
 ## React Native lessons (the mobile course)
 

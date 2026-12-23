@@ -130,7 +130,7 @@ fn main() {
 }
 ```
 
-Every number the network uses is visible: 8 + 4 weights and biases in the hidden layer and 4 + 1 in the output, 17 parameters in all. A model that fits a microcontroller (Phase 13) is the same thing with a few thousand parameters.
+Every number the network uses is visible: 8 + 4 weights and biases in the hidden layer and 4 + 1 in the output, 17 parameters in all. A model that fits a microcontroller (Phase 14) is the same thing with a few thousand parameters.
 
 :::tip Check your gradients numerically
 Hand-written backward passes are easy to get subtly wrong. Professionals check them with **finite differences**: nudge one weight by ε, measure how the loss changes, and compare `(L(w+ε) − L(w−ε)) / 2ε` with your gradient. If they disagree beyond about 1e-6, there's a bug.

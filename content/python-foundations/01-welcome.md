@@ -5,7 +5,7 @@ minutes: 30
 kind: lesson
 ---
 
-Welcome! By the end of this course you'll be able to write professional Python, analyse data, build and evaluate machine learning models, and serve them through a web API. That's a big goal, so it's broken into nine phases of small, practical lessons.
+Welcome! By the end of this course you'll be able to write professional Python, analyse data, build and evaluate machine learning models, serve them through a web API, and build applications on large language models. Then the course moves on to Rust, embedded systems and models running on microcontrollers. That's a big goal, so it's broken into fifteen phases of small, practical lessons: nine in Python, then six on Rust, hardware and the capstone.
 
 ## How each lesson works
 

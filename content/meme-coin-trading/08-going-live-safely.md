@@ -14,7 +14,7 @@ Run the bot in **paper mode against the live market** for weeks before trading r
 
 ## The live architecture
 
-The structure from lesson 6 doesn't change. Only the edges do:
+The structure from [Designing the bot](/electives/meme-coin-trading/designing-the-bot) doesn't change. Only the edges do:
 
 | Part | Simulated | Live |
 | --- | --- | --- |

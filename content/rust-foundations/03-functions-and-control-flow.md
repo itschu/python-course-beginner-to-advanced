@@ -126,7 +126,7 @@ fn main() {
 }
 ```
 
-On a microcontroller, `main` usually ends with a `loop {}` that runs forever: read sensors, update outputs, repeat. You'll write plenty of those in Phase 12.
+On a microcontroller, `main` usually ends with a `loop {}` that runs forever: read sensors, update outputs, repeat. You'll write plenty of those in Phase 13.
 
 **`while`** loops while a condition is true:
 

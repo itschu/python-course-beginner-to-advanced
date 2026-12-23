@@ -171,11 +171,11 @@ fn k_never_decreases() {
 }
 
 @@hint
-Write one `swap_out` helper (from lesson 1) and use it for both directions, swapping which reserve is "in" and which is "out".
+Write one `swap_out` helper (from [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade)) and use it for both directions, swapping which reserve is "in" and which is "out".
 :::
 
 :::exercise meme-cp-filter Scoring a launch
-Combine lesson 4's checks with a probability, as a bot's pre-trade filter. Write `decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision`:
+Combine the checks from [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) with a probability, as a bot's pre-trade filter. Write `decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision`:
 
 - If the mint authority isn't revoked, return `Decision::Skip("mint authority")`; else if the freeze authority isn't revoked, `Decision::Skip("freeze authority")`. These are dealbreakers whatever the model says.
 - Otherwise, if `rug_risk >= max_risk`, return `Decision::Skip("rug risk")`.

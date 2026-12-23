@@ -48,7 +48,7 @@ fn main() {
 }
 ```
 
-(`if let Some(first) = ...` handles "there might be no first character". Lesson 8 explains it properly.)
+(`if let Some(first) = ...` handles "there might be no first character". [Enums and pattern matching](/learn/rust-foundations/enums-and-pattern-matching) explains it properly.)
 
 ## Building strings
 
@@ -92,7 +92,7 @@ Notice that `split(',')` gives `&str` pieces that **borrow** from `s`: no text i
 
 ## Parsing numbers
 
-`.parse()` converts text to a number. Because parsing can fail ("abc" isn't a number), it returns a `Result`, which lesson 10 covers. For now, `.unwrap()` means "give me the number, and crash with a message if parsing failed":
+`.parse()` converts text to a number. Because parsing can fail ("abc" isn't a number), it returns a `Result`, covered in [Error handling with Result](/learn/rust-foundations/error-handling). For now, `.unwrap()` means "give me the number, and crash with a message if parsing failed":
 
 ```rust
 fn main() {
@@ -231,7 +231,7 @@ fn short() {
 Loop over `name.chars()`, skip whitespace with `c.is_whitespace()`, and `push` characters into a `String` until it has 3. Then `.to_uppercase()`.
 
 @@hint
-Or as a chain: `name.chars().filter(|c| !c.is_whitespace()).take(3).collect::<String>().to_uppercase()`. Closures (`|c| ...`) are covered properly in Phase 10.
+Or as a chain: `name.chars().filter(|c| !c.is_whitespace()).take(3).collect::<String>().to_uppercase()`. Closures (`|c| ...`) are covered properly in Phase 11.
 :::
 
 :::exercise rust-count-results Count results

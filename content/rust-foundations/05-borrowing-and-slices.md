@@ -140,7 +140,7 @@ fn main() {
 | `&[f64]` | A borrowed `Vec`, array, or any part of either. **Prefer this.** |
 | `&mut [f64]` | The same, and the function may change the elements (but not the length) |
 
-Indexing past the end panics, just as Python raises `IndexError`. `.get(i)` returns an `Option` instead (lesson 8).
+Indexing past the end panics, just as Python raises `IndexError`. `.get(i)` returns an `Option` instead ([Enums and pattern matching](/learn/rust-foundations/enums-and-pattern-matching)).
 
 ```rust
 fn normalise(values: &mut [f64]) {
