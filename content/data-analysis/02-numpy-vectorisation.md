@@ -66,6 +66,21 @@ print(goals.std(), np.median(goals))
 
 `axis=0` collapses the rows (you get one result per column); `axis=1` collapses the columns (one result per row). It takes a while to get used to. When in doubt, check the shape of the result.
 
+### Standard deviation: NumPy and pandas disagree
+
+Ask NumPy and pandas for the standard deviation of the same four numbers and you get two answers:
+
+```python
+import numpy as np
+import pandas as pd
+
+values = [1, 2, 3, 4]
+print(np.std(values), pd.Series(values).std())
+print(np.std(values, ddof=1), pd.Series(values).std(ddof=0))
+```
+
+Both divide the sum of squared deviations by `n - ddof` ("delta degrees of freedom"). NumPy's default is `ddof=0`, the standard deviation of exactly these values (the **population** formula). pandas' default is `ddof=1`, the **sample** formula, which corrects for estimating the mean from the same data and is the right one when the values are a sample from something bigger. The difference matters for small samples (1.118 against 1.291 here) and vanishes for large ones. scikit-learn's `StandardScaler` uses `ddof=0`, like NumPy. Whenever you compare a standard deviation computed in two places, check `ddof` first.
+
 ## Broadcasting
 
 NumPy can combine arrays of different shapes by "stretching" the smaller one, following simple rules. The most common case: a single value with an array, or one row with every row of a table.
@@ -292,6 +307,12 @@ def test_strong_team():
 - [ ] Send arrays over the network
 - [ ] Convert arrays to lists
 > The smaller array is virtually stretched to match.
+
+? `np.std(x)` and `pd.Series(x).std()` give different answers for the same five numbers. Why?
+- [x] NumPy divides by n (ddof=0) and pandas by n - 1 (ddof=1)
+- [ ] pandas skips the largest value
+- [ ] One of them has a rounding bug
+> Pass `ddof` explicitly when the difference matters, which it does for small samples.
 
 ? Why create a random generator with a seed?
 - [x] So simulations give the same results every run

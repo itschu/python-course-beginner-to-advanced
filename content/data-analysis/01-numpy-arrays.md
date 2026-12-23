@@ -142,6 +142,48 @@ print(b)               # unchanged
 
 Views make NumPy fast and memory-efficient. Use `.copy()` when you need independent data.
 
+Only basic slicing (`start:stop:step`) gives a view. **Fancy indexing** with a list of positions, and indexing with a boolean mask, always return a **copy**, because the elements they pick aren't evenly spaced in memory. `np.shares_memory` tells you which you've got:
+
+```python
+import numpy as np
+
+a = np.arange(10)
+print(np.shares_memory(a, a[2:6]))          # slice: a view
+print(np.shares_memory(a, a[[2, 3, 4, 5]])) # fancy index: a copy
+print(np.shares_memory(a, a[a > 5]))        # mask: a copy
+
+picked = a[[2, 3]]
+picked[0] = -1
+print(a[:4])                                # unchanged
+
+a[[2, 3]] = -1                              # but assigning *through* a fancy index changes a
+print(a[:4])
+```
+
+The last two lines are the rule to remember: `a[index] = value` writes into `a` whatever kind of index you use. It's reading with a fancy index or a mask that hands you a separate copy.
+
+## Missing values and integer arrays
+
+NumPy marks a missing number with `np.nan` ("not a number"), which is a **float**. An integer array has no way to store it, so a single missing value turns a whole array of integers into floats, and putting `nan` into an existing integer array fails:
+
+```python
+import numpy as np
+
+print(np.array([2, 0, 3]).dtype, np.array([2, np.nan, 3]).dtype)
+
+goals = np.array([2, 0, 3])
+try:
+    goals[1] = np.nan
+except ValueError as err:
+    print("ValueError:", err)
+
+readings = np.array([1.5, np.nan, 2.5])
+print(readings.mean(), np.nanmean(readings))     # nan spreads through arithmetic; nanmean skips it
+print(np.nan == np.nan, np.isnan(readings))      # nan isn't equal to anything, even itself: test with isnan
+```
+
+pandas has the same problem and adds a solution, nullable integer columns, which you'll meet in [pandas DataFrames](/learn/data-analysis/pandas-basics).
+
 ## Practice
 
 :::exercise np-basics Array basics
@@ -288,4 +330,15 @@ def test_uses_argsort():
 - [x] Yes, slices are views of the same data
 - [ ] No, slices are copies
 > Use `.copy()` to get independent data.
+
+? After `v = a[[1, 2]]` and `v[0] = 0`, has `a` changed?
+- [ ] Yes, it's a view like any other selection
+- [x] No, fancy indexing returns a copy
+> Only basic slices are views. Fancy indexes and boolean masks copy the selected elements.
+
+? A sensor log is an integer array, and one reading is missing. What happens when you store `np.nan` in it?
+- [x] It raises an error: integer arrays can't hold NaN, so build the array as floats
+- [ ] NumPy stores 0 instead
+- [ ] The array quietly becomes a float array
+> `np.nan` is a float. Create the array with a float dtype, or keep a separate mask of missing positions.
 :::
