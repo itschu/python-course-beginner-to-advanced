@@ -232,13 +232,19 @@ old one. (On MySQL 8, Better Auth's tables get no foreign keys, so deleting an a
 ### Deploy to Vercel (Neon Postgres)
 
 1. Import this repository in Vercel. `vercel.json` declares two Vercel Services: the Next.js site and the
-   FastAPI backend (served under `/match-api`), so set the project's Framework Preset to "Services". It deploys and works
-   straight away with browser-only progress.
+   FastAPI backend (served under `/match-api`), so set the project's Framework Preset to "Services". The site works
+   straight away with browser-only progress. The backend won't start until you set `API_KEY_HASHES` (step 3): it has no
+   default key, so it can't be left open by accident.
 2. In the Vercel project, open **Storage** and add a **Neon** Postgres database (free tier). This sets
    `DATABASE_URL` for you.
 3. In **Settings → Environment Variables**, add:
    - `BETTER_AUTH_SECRET`: a long random string (`openssl rand -base64 32`)
    - `BETTER_AUTH_URL`: your site's URL, e.g. `https://your-app.vercel.app`
+   - `API_KEY_HASHES`: for the `/match-api` backend. Make a private key with
+     `python3 -c "import secrets; print('pp_' + secrets.token_urlsafe(24))"`, keep it secret, then put its hash here:
+     from `backend/`, run `python -m app.security <your key>`. Never use the hash of `dev-key`, which is published in
+     `backend/.env.example` for local development. Until this is set, `/match-api` returns errors and the rest of the
+     site works normally.
 4. Redeploy. The build runs `scripts/migrate.mjs`, which creates the tables automatically, and a
    **Sign in** button appears in the header.
 5. Optional, GitHub sign-in: create an OAuth app at https://github.com/settings/developers with the
