@@ -1,6 +1,6 @@
 ---
 title: Deep learning or gradient boosting?
-summary: Why tree ensembles still win on most tabular data, where neural networks win instead, what embeddings add for categorical features, and a head-to-head on match prediction where the Phase 6 goal model turns out to be a tiny neural network.
+summary: Why tree ensembles are still the default on tabular data, where neural networks win instead, what tabular foundation models such as TabPFN change for small datasets (and what their licences allow), what embeddings add for categorical features, and a head-to-head on match prediction where the Phase 6 goal model turns out to be a tiny neural network.
 minutes: 50
 kind: lesson
 colab: notebooks/07-10-tabular-deep-learning.ipynb
@@ -10,7 +10,7 @@ Deep learning dominates images, audio and text. On **tables** of features, which
 
 ## A head-to-head on tabular data
 
-A large benchmark study (Grinsztajn, Oyallon and Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?*, NeurIPS 2022) found two main reasons trees win on typical tables:
+A large benchmark study (Grinsztajn, Oyallon and Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?*, NeurIPS 2022) found two main reasons trees beat the neural networks of the time on typical tables:
 
 1. **Irregular targets.** Real-world rules often have sharp thresholds ("risk jumps once debt passes 40% of income"). Trees cut at thresholds naturally; neural networks are biased towards smooth functions.
 2. **Uninformative features.** Tables often include columns that don't matter. Trees mostly ignore them; MLPs are hurt by them.
@@ -51,12 +51,39 @@ for name, model in models.items():
 
 Neural networks can be pushed closer with careful tuning, feature engineering and more data, but that's exactly the cost trees save you.
 
+## Tabular foundation models: TabPFN
+
+That 2022 picture has changed for one important case: **small tables**. **TabPFN** (from Hollmann, Müller, Hutter and colleagues, now developed by the company Prior Labs) is a transformer pretrained on millions of *synthetic* tables, generated from random causal models, to predict a table's missing labels. To use it on your data you don't train anything in the usual sense: `fit` stores your training rows, and prediction feeds the training rows and the new rows through the transformer together, which outputs probabilities for the new rows in one forward pass. It's the in-context learning of a language model, applied to tables.
+
+The claims are strong, and they're the authors' own. The TabPFN-2.5 technical report from Prior Labs (arXiv 2511.08667, November 2025) says that with default settings it beats default XGBoost on 100% of the small and medium classification datasets in its benchmark (up to 10,000 rows and 500 features), 87% of larger ones (up to 100,000 rows), and that it leads the TabArena benchmark, matching a four-hour tuned AutoGluon ensemble. Independent results are fewer, and a benchmark win rate tells you nothing about your table, so treat these as a reason to *test* it, not a conclusion. The library's README (December 2026) lists newer versions, with TabPFN-3.5 the default and limits up to a million rows.
+
+```python static
+from tabpfn import TabPFNClassifier            # pip install tabpfn; the weights download on first use
+
+clf = TabPFNClassifier()                       # no hyperparameters to tune for a first try
+clf.fit(X_train, y_train)                      # stores the data: no gradient training
+probabilities = clf.predict_proba(X_test)      # one forward pass over training and test rows together
+```
+
+Before you build on it, check four things:
+
+- **The licence.** The code is Apache 2.0, but the model *weights* are licensed separately. According to the README, the TabPFN-2.5 and later weights are released under **non-commercial** licences: research and evaluation are fine, production use in a business needs a commercial licence from Prior Labs. The older TabPFN-2 weights use an Apache-2.0-based licence with an attribution requirement. Downloading the weights means logging in and accepting the terms (or setting a `TABPFN_TOKEN` for servers). Read the licence file for the exact version you use.
+- **Cost at prediction time.** Every prediction processes the training set as context, ideally on a GPU (the README recommends one, and says CPUs suit only moderate datasets). A gradient-boosted model scores a row in microseconds on any CPU.
+- **Limits.** Row and feature limits depend on the version; past them you subsample, or use something else.
+- **Explanation and auditing.** Tools such as SHAP work on any model, but "a pretrained transformer did it" is a harder story to tell a credit regulator than a monotonic tree model.
+
+## A practical rule for tables
+
+1. Start with a simple baseline and **gradient boosting**. It's cheap, fast to serve, easy to explain, licence-free, and strong. It remains the default.
+2. On a **small** table (thousands of rows) where accuracy really matters, **try TabPFN as a strong extra baseline**, if its licence fits your use. If it wins clearly on *your* validation data, weigh that against its serving cost and licence.
+3. Reach for a **custom neural network** when you have lots of data, high-cardinality categories to embed, or several input types to combine (below).
+
 ## Where neural networks win
 
 | Situation | Why |
 | --- | --- |
 | Images, audio, video | Convolutions and transformers learn the features; trees on raw pixels can't. On Fashion-MNIST, this phase's MLP reached 89% and the CNN 91.5% ([Training loops, validation and early stopping](/learn/deep-learning/training-loops); [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks)). |
-| Text | Pretrained transformers understand context and word order ([Sequences, attention and transformers](/learn/deep-learning/sequences-and-transformers); [Modern NLP: embeddings, search and RAG](/learn/deep-learning/embeddings-search-and-rag)). |
+| Text | Pretrained transformers understand context and word order ([Transformers from scratch](/learn/deep-learning/transformers-from-scratch); [Modern NLP: embeddings, search and RAG](/learn/deep-learning/embeddings-search-and-rag)). |
 | Huge datasets | Millions of rows let networks learn patterns too complex for hand-made features. |
 | Many high-cardinality categories | **Embeddings** learn a compact vector for each product, user or store. |
 | Several input types at once | One network can combine an image, some text and a few numbers. |
@@ -115,8 +142,8 @@ With small, noisy data, a model whose structure matches how the data is generate
 
 ## A practical decision guide
 
-1. **Tabular data?** Start with a simple baseline, then gradient boosting (Phase 5). Only try a neural network if you have lots of data, embeddings to learn, or need to combine data types.
-2. **Images, audio or text?** Start from a pretrained network and fine-tune: [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks) for images, [Sequences, attention and transformers](/learn/deep-learning/sequences-and-transformers) and [Modern NLP: embeddings, search and RAG](/learn/deep-learning/embeddings-search-and-rag) for text.
+1. **Tabular data?** Start with a simple baseline, then gradient boosting (Phase 5). On small tables, test a tabular foundation model such as TabPFN if its licence allows your use. Build a custom neural network only with lots of data, embeddings to learn, or several data types to combine.
+2. **Images, audio or text?** Start from a pretrained network and fine-tune: [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks) for images, [Transformers from scratch](/learn/deep-learning/transformers-from-scratch), [Modern NLP: embeddings, search and RAG](/learn/deep-learning/embeddings-search-and-rag) and [Fine-tuning with LoRA](/learn/deep-learning/fine-tuning-with-lora) for text.
 3. **Small data?** Prefer models with the right structure (like the goal model) over flexible ones, and validate honestly.
 4. **Whatever you choose,** compare with baselines on data the model never saw.
 
@@ -200,6 +227,12 @@ def test_matches_one_hot_gradient():
 - [ ] A convolutional network
 - [ ] A fine-tuned transformer
 > Tabular data: trees are usually as good or better, and much cheaper to tune.
+
+? A start-up has 3,000 labelled rows for a credit product and reads that TabPFN beat XGBoost on 100% of a benchmark's small datasets. What should it do?
+- [x] Compare TabPFN with a tuned gradient-boosting model on its own validation data, and check that TabPFN's weight licence allows commercial use before relying on it
+- [ ] Switch to TabPFN: the benchmark settles it
+- [ ] Ignore it: neural networks never work on tables
+> Benchmark wins are the authors' claims on other data; your validation set and the licence decide.
 
 ? Why do neural networks tend to struggle on tables with many irrelevant columns?
 - [x] They don't ignore uninformative features as easily as trees, which simply rarely split on them

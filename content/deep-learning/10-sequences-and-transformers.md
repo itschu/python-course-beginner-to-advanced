@@ -1,12 +1,12 @@
 ---
-title: Sequences, attention and transformers
-summary: Recurrent networks and LSTMs for sequences, an honest LSTM forecast of currency volatility, attention built from scratch, how transformers and large language models work, and using pretrained models from Hugging Face.
-minutes: 70
+title: Sequences and attention
+summary: Recurrent networks and LSTMs for sequences, an honest LSTM forecast of currency volatility, attention and multi-head attention built from scratch, and how to choose a sequence model for a real problem.
+minutes: 60
 kind: lesson
 colab: notebooks/07-09-sequences-and-transformers.ipynb
 ---
 
-Prices, sensor readings, sentences and match histories are **sequences**: the order carries meaning. This lesson covers the two families of networks built for them: **recurrent networks**, which read one step at a time, and **transformers**, which look at the whole sequence at once through **attention**. Transformers power today's large language models, including Claude.
+Prices, sensor readings, sentences and match histories are **sequences**: the order carries meaning. This lesson covers **recurrent networks**, which read a sequence one step at a time, and **attention**, which lets every position look at every other position at once. Attention is the core of the transformer, the architecture behind today's large language models, which [Transformers from scratch](/learn/deep-learning/transformers-from-scratch) builds piece by piece.
 
 ## Recurrent networks
 
@@ -134,59 +134,25 @@ print("output shape:", out.shape, "| each row of weights sums to 1:", np.allclos
 
 The weights here come from random projections, so they're meaningless. In a trained model, the row for "she" would put high weight on "striker": attention is how a model links a pronoun to its noun, or a verb to its subject, however far apart they are. The **causal mask** stops each position seeing later ones, which is what a model generating text one token at a time needs.
 
-## Transformers
+## Multi-head attention
 
-A **transformer** layer combines:
+One attention operation produces one set of weights per position, so it can track one kind of relationship at a time. **Multi-head attention** runs several in parallel. The projected queries, keys and values (each of width $d$) are split into $h$ heads of width $d / h$; each head attends separately, with its own scaling by $\sqrt{d / h}$; and the heads' outputs are concatenated and mixed by one more matrix $W_o$. In a trained model, one head might link pronouns to nouns while another tracks the previous word. Splitting costs nothing extra: $h$ heads of width $d/h$ do the same arithmetic as one head of width $d$. You'll write it in the checkpoint at the end of this phase, and the notebook checks a PyTorch version against `nn.MultiheadAttention`.
 
-1. **Multi-head self-attention**: several attention operations in parallel, each with its own learned $W_q, W_k, W_v$, so different heads can track different relationships.
-2. A small **MLP** applied to each position separately.
-3. **Residual connections** and **layer normalisation** around both, so deep stacks train stably (the ResNet idea from [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks)).
+Attention alone ignores order: shuffle the inputs and each output stays the same. Add position information, an MLP after the attention, residual connections and layer normalisation, and you have a **transformer block**. Stack blocks with a causal mask and train them to predict the next token, and you have a GPT. That's the subject of [Transformers from scratch](/learn/deep-learning/transformers-from-scratch).
 
-Attention by itself ignores order, so **positional encodings** are added to the token embeddings to tell the model where each token sits. Stack a few dozen of these layers, and you have the architecture behind:
+## Choosing a sequence model at work
 
-- **BERT**-style *encoders*: full attention, trained to fill in masked words. Good for understanding text: classification, search, extraction.
-- **GPT**-style *decoders*: causal attention, trained to predict the next token. Generate one token, append it, repeat. Scaled up enormously and fine-tuned to follow instructions, these become large language models such as Claude.
+Recurrent networks have largely given way to transformers for text, but "use a transformer" isn't the answer to every sequence problem:
 
-Text is first split into **tokens** (words or word pieces) by a **tokenizer**, and each token id is looked up in an embedding table: the same `nn.Embedding` you'll use for teams in [Deep learning or gradient boosting?](/learn/deep-learning/deep-learning-vs-boosting).
+| Problem | Usual first choice | Why |
+| --- | --- | --- |
+| Daily sales for 500 products | Lag and calendar features with gradient boosting (Phase 6's [Demand forecasting](/learn/applied-ml/demand-forecasting)) | Short, noisy series; boosting with good features is hard to beat and easy to explain |
+| A card's last 50 transactions, to score fraud | Hand-made window features (counts, amounts, time since last) with boosting; a GRU or transformer over the raw sequence once you have millions of labelled cards | Features are cheap and fast to serve; sequence models pay off at scale |
+| Vibration readings from a pump, at 1,000 per second | 1-D convolutions or spectral features, then a small classifier | Local patterns in long, regular signals |
+| Customer messages, contracts, support chats | A pretrained transformer | Language needs context and world knowledge that only pretraining gives |
+| A low-power device with a tight memory budget | A small GRU or 1-D CNN | Constant memory per step, no growing attention cache |
 
-## Pretrained models with Hugging Face
-
-Nobody trains a large transformer for a small project. You start from a **pretrained** model on the [Hugging Face Hub](https://huggingface.co/models), which hosts hundreds of thousands of them. The notebook's last part does two things with the course's 400 product reviews.
-
-**Use a model as is.** This one was already fine-tuned for sentiment on movie reviews:
-
-```python static
-from transformers import pipeline
-
-classifier = pipeline("sentiment-analysis", model="distilbert/distilbert-base-uncased-finetuned-sst-2-english")
-print(classifier(["This keyboard is fantastic.", "It broke after two days."]))
-# one dict per text, with a label (POSITIVE or NEGATIVE) and a confidence score
-```
-
-**Fine-tune a general model on your own labels.** The `Trainer` class runs the training loop:
-
-```python static
-from transformers import (AutoModelForSequenceClassification, AutoTokenizer, DataCollatorWithPadding,
-                          Trainer, TrainingArguments)
-
-checkpoint = "distilbert/distilbert-base-uncased"
-tokenizer = AutoTokenizer.from_pretrained(checkpoint)
-data = data.map(lambda batch: tokenizer(batch["review"], truncation=True), batched=True)
-model = AutoModelForSequenceClassification.from_pretrained(checkpoint, num_labels=2)
-
-args = TrainingArguments(output_dir="reviews-model", num_train_epochs=3, per_device_train_batch_size=16,
-                         learning_rate=2e-5, eval_strategy="epoch", save_strategy="no", report_to="none")
-trainer = Trainer(model=model, args=args, train_dataset=data["train"], eval_dataset=data["test"],
-                  processing_class=tokenizer, data_collator=DataCollatorWithPadding(tokenizer),
-                  compute_metrics=compute_metrics)
-trainer.train()
-```
-
-Fine-tuning uses a small learning rate (here $2 \times 10^{-5}$) for the same reason as in [Convolutional networks and transfer learning](/learn/deep-learning/convolutional-networks): you want to adjust the pretrained knowledge, not overwrite it. The course's synthetic reviews are easy (Phase 5's TF-IDF model already scored above 95%), so expect high accuracy from every approach. On real, messy text, fine-tuned transformers usually beat bag-of-words models clearly.
-
-:::tip Fine-tune, prompt, or call an API?
-For many text tasks today, you can also *prompt* a large language model through an API (such as Anthropic's API for Claude) instead of training anything. Prompting is fastest to try; fine-tuning a small model is cheaper and faster per prediction once you have labelled data. A sensible path is to prototype with prompting, then fine-tune if volume or cost demands it.
-:::
+Whatever you choose, the volatility example's discipline applies: time-ordered splits, a gap where targets overlap, simple baselines, and several seeds before you believe a small win.
 
 ## Practice
 
@@ -295,6 +261,12 @@ def test_memory():
 - [ ] To make the weights sum to 1
 - [ ] To save memory
 > Dot products of long random vectors have large variance.
+
+? A layer has model width 512 and 8 attention heads. Compared with a single head of width 512, the 8 heads:
+- [x] Do about the same amount of arithmetic, but can learn 8 different attention patterns
+- [ ] Do 8 times as much arithmetic
+- [ ] See only an eighth of the sequence each
+> Each head works on a 64-wide slice of the projections, and every head attends over the whole sequence.
 
 ? What does a causal mask do?
 - [x] Stops each position attending to later positions

@@ -1,11 +1,11 @@
 ---
 title: "Checkpoint: Deep Learning"
-summary: Backpropagation, training techniques, PyTorch, CNNs, attention and choosing the right model, in one test.
+summary: Backpropagation, training techniques, PyTorch, CNNs, attention, transformers and LLM internals, fine-tuning with LoRA, training at scale and choosing the right model, in one test.
 minutes: 75
 kind: checkpoint
 ---
 
-**Passing standard:** all three exercises pass and you score at least 9/12 on the quiz.
+**Passing standard:** all four exercises pass, and you score at least 9/12 on the first quiz and 6/8 on the second.
 
 :::quiz phase7-final Phase 7 quiz
 ? A network has two hidden layers but no activation functions. What can it represent?
@@ -220,6 +220,112 @@ def test_heads_are_independent():
     assert np.allclose(out[:, 4:], attend(Q[:, 4:], K[:, 4:], V[:, 4:]))
 :::
 
+:::quiz phase7-llm Transformers, fine-tuning and training at scale
+? A team budgets an LLM feature by counting words in a sample of support emails. Why will the estimate be off?
+- [x] Cost and context limits are in tokens of that model's tokenizer, and codes, numbers, typos and other languages take more tokens per word
+- [ ] Words and tokens are always the same
+- [ ] Providers charge per request, not per token
+> Count tokens with the model's own tokenizer on real traffic.
+
+? Why can a self-hosted model serve far fewer users at once with 32K-token conversations than with 4K ones?
+- [x] Every conversation keeps a KV cache whose size grows linearly with its length, and GPU memory runs out
+- [ ] The weights get bigger with longer contexts
+- [ ] The tokenizer slows down on long text
+> Per token: 2 × layers × KV heads × head size × bytes per number.
+
+? A language model must always answer with the latest returns policy, which changes several times a year. What do you use?
+- [ ] Fine-tune it with LoRA after each change
+- [x] Retrieve the current policy into the prompt
+- [ ] Raise the temperature
+> Fine-tuning teaches form and behaviour; retrieval supplies facts that change.
+
+? You fine-tune with LoRA and forget to mask the prompt tokens in the labels. What happens?
+- [x] Most of the loss and gradient go into predicting the repeated prompt, so the answer improves slowly while the loss looks healthy
+- [ ] Training fails with an error
+- [ ] Nothing: the model ignores the prompt anyway
+> Labels of -100 tell the loss to skip a position.
+
+? You freeze a pretrained ResNet's body with `requires_grad = False` and train the head in `model.train()` mode. What still changes?
+- [x] Batch normalisation's running statistics
+- [ ] Nothing
+- [ ] The convolution weights
+> Put frozen batch-norm layers in `eval()` mode to keep them fixed.
+
+? Training in fp16 on a T4, the loss stops improving and many gradients print as exactly 0. What's missing?
+- [x] Loss scaling with a `GradScaler`, so small gradients don't underflow
+- [ ] A bigger learning rate
+- [ ] Gradient checkpointing
+> bf16 has float32's range and doesn't need it; fp16 does.
+
+? A batch of 512 doesn't fit, so you accumulate 8 micro-batches of 64. Which statement is true?
+- [x] Memory is that of a batch of 64; each micro-batch's loss should be divided by 8; the scheduler steps once per optimiser step
+- [ ] It trains 8 times faster
+- [ ] The optimiser should step after every micro-batch
+> Accumulation saves memory, not time.
+
+? Your embedding model truncates input at 256 tokens and your chunks are about 350 tokens. What's the effect?
+- [x] The end of each chunk is never embedded, so questions answered there can't retrieve it
+- [ ] Retrieval is slower but just as accurate
+- [ ] The model raises an error
+> Size chunks in the model's own tokens.
+:::
+
+:::exercise cp7-sampling Temperature, top-k and top-p together
+Write `next_token_probs(logits, temperature=1.0, top_k=None, top_p=None)` for a 1-D NumPy array of logits. Apply the steps in this order: divide by `temperature`; if `top_k` is given, keep only the `top_k` highest logits; if `top_p` is given, keep the smallest set of the remaining most likely tokens whose probabilities (softmax of the remaining logits) add up to at least `top_p`. Return the final probabilities: zero for removed tokens, and summing to 1. A `temperature` of 0 or less means greedy: probability 1 for the highest logit (the first one, if tied).
+
+@@starter
+import numpy as np
+
+def next_token_probs(logits, temperature=1.0, top_k=None, top_p=None):
+    return np.full(len(logits), 1 / len(logits))
+
+@@solution
+import numpy as np
+
+def next_token_probs(logits, temperature=1.0, top_k=None, top_p=None):
+    logits = np.asarray(logits, dtype=float)
+    if temperature <= 0:
+        out = np.zeros(len(logits))
+        out[int(np.argmax(logits))] = 1.0
+        return out
+    z = logits / temperature
+    keep = np.ones(len(z), dtype=bool)
+    if top_k is not None:
+        keep[np.argsort(-z, kind="stable")[top_k:]] = False
+    if top_p is not None:
+        p = np.where(keep, np.exp(z - z[keep].max()), 0.0)
+        p /= p.sum()
+        order = np.argsort(-p, kind="stable")
+        before = np.cumsum(p[order]) - p[order]
+        keep[order[before >= top_p]] = False
+    p = np.where(keep, np.exp(z - z[keep].max()), 0.0)
+    return p / p.sum()
+
+@@tests
+import numpy as np
+
+logits = np.log(np.array([0.1, 0.4, 0.2, 0.3]))
+
+def test_plain_softmax():
+    """Temperature 1 and no filters give the original probabilities"""
+    assert np.allclose(next_token_probs(logits), [0.1, 0.4, 0.2, 0.3])
+
+def test_temperature():
+    """Low temperature sharpens; high temperature flattens"""
+    cold, hot = next_token_probs(logits, 0.5), next_token_probs(logits, 2.0)
+    assert cold[1] > 0.4 and hot[1] < 0.4
+    assert np.allclose(cold, np.array([0.1, 0.4, 0.2, 0.3]) ** 2 / np.sum(np.array([0.1, 0.4, 0.2, 0.3]) ** 2))
+
+def test_top_k_then_top_p():
+    """top-k keeps 3, then top-p 0.6 keeps the two most likely of those, renormalised"""
+    assert np.allclose(next_token_probs(logits, top_k=3), [0, 4 / 9, 2 / 9, 3 / 9])
+    assert np.allclose(next_token_probs(logits, top_k=3, top_p=0.6), [0, 4 / 7, 0, 3 / 7])
+
+def test_greedy():
+    """Temperature 0 picks the top token"""
+    assert np.array_equal(next_token_probs(logits, 0), [0, 1, 0, 0])
+:::
+
 ## Phase 7 complete
 
-You've built neural networks from scratch, trained them in PyTorch, used CNNs and transfer learning for images, and seen how attention and transformers work. Just as important, you've seen where deep learning *doesn't* help, and how to tell. Phase 8 turns models into products: you'll build web APIs with FastAPI that serve predictions, store data and handle users.
+You've built neural networks from scratch, trained them in PyTorch, used CNNs and transfer learning for images, built a GPT's pieces and trained a small one, fine-tuned a language model with LoRA, and learned to make training fit and run fast. Just as important, you've seen where deep learning *doesn't* help, and how to tell. Phase 8 turns models into products: you'll build web APIs with FastAPI that serve predictions, store data and handle users.

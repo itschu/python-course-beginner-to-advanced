@@ -1,13 +1,13 @@
 # %% [markdown]
-# # Sequences, attention and transformers
+# # Sequences and attention
 #
-# Companion notebook for the **Sequences, attention and transformers** lesson in Phase 7 of the PyPath course.
+# Companion notebook for the **Sequences and attention** lesson in Phase 7 of the PyPath course.
 #
 # 1. An LSTM that forecasts currency volatility, compared honestly with simple baselines.
-# 2. Attention, written from scratch and checked against PyTorch.
-# 3. Pretrained transformers from Hugging Face: zero-shot sentiment, then fine-tuning.
+# 2. Attention and multi-head attention, written from scratch and checked against PyTorch.
 #
-# Choose *Runtime → Change runtime type → T4 GPU* first (part 3 needs it).
+# Everything here runs on a CPU in a few minutes; a GPU makes part 1 faster. Transformers, GPT
+# training and Hugging Face models are in the **Transformers from scratch** notebook.
 
 # %%
 import copy
@@ -185,127 +185,44 @@ print("matches PyTorch (causal):", torch.allclose(out_causal, F.scaled_dot_produ
 print("causal weights for one sequence:\n", w_causal[0].round(decimals=2))
 
 # %% [markdown]
-# A **transformer** layer is: multi-head self-attention (several attention operations in parallel,
-# on learned projections of the input), then a small MLP applied to each position, each wrapped
-# with a residual connection and layer normalisation. Stack a dozen or more of these, train on a
-# huge amount of text, and you get models like BERT and GPT. PyTorch has them built in:
+# **Multi-head attention** runs several attentions side by side, each on its own slice of the
+# projected queries, keys and values, then joins the heads and mixes them with one more matrix.
+# Different heads can track different relationships.
+#
+# **Exercise 1.** Write `multi_head_attention(x, W_q, W_k, W_v, W_o, n_heads)` for `x` of shape
+# `(batch, T, d)` and weight matrices of shape `(d, d)`: project with `x @ W_q` (and likewise for keys
+# and values), reshape each to `(batch, n_heads, T, d // n_heads)`, apply your `attention` function,
+# put the heads back together into `(batch, T, d)`, and multiply by `W_o`. The check compares it with
+# PyTorch's `nn.MultiheadAttention`, which stores its weights transposed.
 
 # %%
-layer = nn.TransformerEncoderLayer(d_model=64, nhead=4, dim_feedforward=128, batch_first=True)
-encoder = nn.TransformerEncoder(layer, num_layers=2)
-tokens = torch.randn(3, 10, 64)                     # batch of 3 sequences, 10 tokens, 64 dims
-print("encoder output:", tuple(encoder(tokens).shape))
-print("parameters:", sum(p.numel() for p in encoder.parameters()))
-
-# %% [markdown]
-# **Exercise 1.** Write `positional_encoding(n_positions, d)`: the sinusoidal encoding from the
-# original transformer paper, returned as a tensor of shape `(n_positions, d)` (d even), with
-# `PE[pos, 2i] = sin(pos / 10000^(2i/d))` and `PE[pos, 2i+1] = cos(pos / 10000^(2i/d))`.
-# Attention itself ignores order; adding these to the inputs tells the model where each token is.
-
-# %%
-def positional_encoding(n_positions, d):
+def multi_head_attention(x, W_q, W_k, W_v, W_o, n_heads):
     ...  # YOUR CODE HERE
 
 # %%
-check("Exercise 1", lambda: positional_encoding(50, 16).shape == (50, 16)
-      and torch.allclose(positional_encoding(50, 16)[0], torch.tensor([0.0, 1.0] * 8))
-      and abs(positional_encoding(50, 16)[3, 2].item() - math.sin(3 / 10000 ** (2 / 16))) < 1e-6)
+mha = nn.MultiheadAttention(embed_dim=16, num_heads=4, bias=False, batch_first=True)
+x_check = torch.randn(2, 6, 16)
+W_q_check, W_k_check, W_v_check = (w.T for w in mha.in_proj_weight.detach().split(16))
+W_o_check = mha.out_proj.weight.detach().T
+with torch.no_grad():
+    expected = mha(x_check, x_check, x_check, need_weights=False)[0]
+check("Exercise 1", lambda: torch.allclose(
+    multi_head_attention(x_check, W_q_check, W_k_check, W_v_check, W_o_check, 4), expected, atol=1e-5))
 
 # %% [markdown]
-# ## Part 3: pretrained transformers with Hugging Face
-#
-# Training a transformer from scratch needs enormous amounts of text. In practice you start from
-# a **pretrained** model on the [Hugging Face Hub](https://huggingface.co/models). The
-# `transformers` library is preinstalled in Colab.
-#
-# ### Zero-shot: use a model someone else fine-tuned
-#
-# This DistilBERT model was fine-tuned on movie-review sentiment. Let's try it, untouched, on the
-# course's product reviews.
-
-# %%
-from transformers import pipeline
-
-reviews = pd.read_csv(DATA_URL + "reviews.csv")
-classifier = pipeline("sentiment-analysis", model="distilbert/distilbert-base-uncased-finetuned-sst-2-english",
-                      device=0 if device == "cuda" else -1)
-print(classifier(["This keyboard is fantastic.", "It broke after two days."]))
-
-predictions = classifier(reviews["review"].tolist(), batch_size=32)
-predicted = ["positive" if p["label"] == "POSITIVE" else "negative" for p in predictions]
-print(f"zero-shot accuracy on 400 product reviews: {np.mean(np.array(predicted) == reviews['sentiment']):.3f}")
-
-# %% [markdown]
-# ### Fine-tuning on your own labels
-#
-# When no ready-made model fits, fine-tune a general pretrained model on your own labelled data.
-# The `Trainer` class runs the training loop for you.
-
-# %%
-# Colab includes transformers; this makes sure the training extras are installed too.
-import importlib.util
-import subprocess
-import sys
-
-if importlib.util.find_spec("accelerate") is None or importlib.util.find_spec("datasets") is None:
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "accelerate", "datasets"], check=True)
-
-# %%
-from datasets import Dataset as HFDataset
-from transformers import (AutoModelForSequenceClassification, AutoTokenizer, DataCollatorWithPadding,
-                          Trainer, TrainingArguments)
-
-checkpoint = "distilbert/distilbert-base-uncased"
-tokenizer = AutoTokenizer.from_pretrained(checkpoint)
-print(tokenizer("Overall this keyboard is great")["input_ids"])     # text -> token ids
-
-data = HFDataset.from_pandas(reviews.assign(label=(reviews["sentiment"] == "positive").astype(int))[["review", "label"]])
-data = data.train_test_split(test_size=0.25, seed=0)
-data = data.map(lambda batch: tokenizer(batch["review"], truncation=True), batched=True)
-
-model = AutoModelForSequenceClassification.from_pretrained(checkpoint, num_labels=2)
-
-
-def compute_metrics(eval_pred):
-    logits, labels = eval_pred
-    return {"accuracy": float((logits.argmax(axis=-1) == labels).mean())}
-
-
-args = TrainingArguments(
-    output_dir="reviews-model",
-    num_train_epochs=3,
-    per_device_train_batch_size=16,
-    learning_rate=2e-5,
-    eval_strategy="epoch",
-    save_strategy="no",
-    logging_steps=10,
-    report_to="none",
-)
-trainer = Trainer(model=model, args=args, train_dataset=data["train"], eval_dataset=data["test"],
-                  processing_class=tokenizer, data_collator=DataCollatorWithPadding(tokenizer),
-                  compute_metrics=compute_metrics)
-trainer.train()
-print(trainer.evaluate())
-
-# %% [markdown]
-# These synthetic reviews are easy (in Phase 5, TF-IDF with logistic regression already scored
-# above 95%), so all approaches do well. On real, messy text, fine-tuned transformers usually
-# beat bag-of-words models clearly. That gap is why they took over natural language processing.
+# Stack multi-head attention with a small MLP, residual connections and layer normalisation, and you
+# have a transformer block. The **Transformers from scratch** lesson and notebook build one, train a
+# small GPT, and use pretrained models from Hugging Face.
 #
 # ## Solutions
 
 # %%
-def positional_encoding(n_positions, d):
-    pos = torch.arange(n_positions, dtype=torch.float32)[:, None]
-    i = torch.arange(0, d, 2, dtype=torch.float32)[None, :]
-    angles = pos / 10000 ** (i / d)
-    pe = torch.zeros(n_positions, d)
-    pe[:, 0::2] = torch.sin(angles)
-    pe[:, 1::2] = torch.cos(angles)
-    return pe
+def multi_head_attention(x, W_q, W_k, W_v, W_o, n_heads):
+    B, T, d = x.shape
+    heads = [(x @ W).view(B, T, n_heads, d // n_heads).transpose(1, 2) for W in (W_q, W_k, W_v)]
+    out, _ = attention(*heads)                                  # (B, heads, T, head size)
+    return out.transpose(1, 2).reshape(B, T, d) @ W_o
 
 
-check("Exercise 1", lambda: positional_encoding(50, 16).shape == (50, 16)
-      and torch.allclose(positional_encoding(50, 16)[0], torch.tensor([0.0, 1.0] * 8))
-      and abs(positional_encoding(50, 16)[3, 2].item() - math.sin(3 / 10000 ** (2 / 16))) < 1e-6)
+check("Exercise 1", lambda: torch.allclose(
+    multi_head_attention(x_check, W_q_check, W_k_check, W_v_check, W_o_check, 4), expected, atol=1e-5))
