@@ -15,9 +15,11 @@ The finished version lives in the course repository as the **companion project**
 | --- | --- | --- |
 | `GET /health` | public | Status and model version, for the hosting platform's health checks |
 | `GET /teams` | public | Teams the model knows |
-| `GET /predictions?home=…&away=…` | API key | One prediction, logged |
+| `POST /predictions` with `{"home": …, "away": …}` | API key | One prediction, logged |
 | `POST /predictions/batch` | API key | Up to N fixtures in one request, logged |
-| `GET /predictions/log?limit=…` | API key | Most recent logged predictions |
+| `GET /predictions/log?limit=…` | API key | The caller's own most recent predictions |
+
+Making a prediction is a `POST`, not a `GET`, because it writes a row to the log. A `GET` must be safe to repeat: browsers prefetch links, caches replay them and crawlers follow them, and every one of those would add rows to the log you'll later use to judge the model. And each API key sees only its own log, since one client's predictions are none of another's business ([Authentication and security](/learn/backend/authentication-and-security)).
 
 ## Step 1: The request schemas
 
@@ -84,7 +86,7 @@ def test_batch():
 Using SQLAlchemy, define `PredictionLog` (table `"prediction_log"`) with an integer primary key `id` and columns `home` and `away` (strings), `p_home`, `p_draw` and `p_away` (floats), `model_version` and `client` (strings). Then write:
 
 - `log_predictions(session, predictions, version, client)`: `predictions` is a list of dicts with keys `home`, `away`, `p_home`, `p_draw`, `p_away`. Add one row per prediction and commit.
-- `recent(session, limit)`: the `limit` most recent rows (highest `id` first), as a list of `PredictionLog` objects.
+- `recent(session, client, limit)`: the `limit` most recent rows **for that client** (highest `id` first), as a list of `PredictionLog` objects. Other clients' rows must never appear.
 
 @@starter
 from sqlalchemy import String, select
@@ -96,7 +98,7 @@ class Base(DeclarativeBase):
 def log_predictions(session, predictions, version, client):
     pass
 
-def recent(session, limit):
+def recent(session, client, limit):
     return []
 
 @@solution
@@ -121,8 +123,9 @@ def log_predictions(session, predictions, version, client):
     session.add_all([PredictionLog(model_version=version, client=client, **p) for p in predictions])
     session.commit()
 
-def recent(session, limit):
-    return list(session.scalars(select(PredictionLog).order_by(PredictionLog.id.desc()).limit(limit)))
+def recent(session, client, limit):
+    stmt = select(PredictionLog).where(PredictionLog.client == client).order_by(PredictionLog.id.desc()).limit(limit)
+    return list(session.scalars(stmt))
 
 @@tests
 from sqlalchemy import create_engine
@@ -140,16 +143,26 @@ def test_log_and_read_back():
     """Rows are stored with version and client, newest first"""
     session = fresh_session()
     log_predictions(session, preds(("A", "B"), ("C", "D")), "poisson-1", "bot")
-    log_predictions(session, preds(("E", "F")), "poisson-2", "app")
-    rows = recent(session, 10)
+    log_predictions(session, preds(("E", "F")), "poisson-2", "bot")
+    rows = recent(session, "bot", 10)
     assert [r.home for r in rows] == ["E", "C", "A"]
     assert rows[0].model_version == "poisson-2" and rows[2].client == "bot" and rows[1].p_draw == 0.25
+
+def test_only_the_callers_rows():
+    """Each client sees only its own predictions"""
+    session = fresh_session()
+    log_predictions(session, preds(("A", "B")), "v", "bot")
+    log_predictions(session, preds(("C", "D")), "v", "app")
+    log_predictions(session, preds(("E", "F")), "v", "bot")
+    assert [r.home for r in recent(session, "bot", 10)] == ["E", "A"]
+    assert [r.home for r in recent(session, "app", 10)] == ["C"]
+    assert recent(session, "nobody", 10) == []
 
 def test_limit():
     """Only the most recent rows"""
     session = fresh_session()
     log_predictions(session, preds(*[(f"H{i}", f"A{i}") for i in range(5)]), "v", "c")
-    assert [r.home for r in recent(session, 2)] == ["H4", "H3"]
+    assert [r.home for r in recent(session, "c", 2)] == ["H4", "H3"]
 :::
 
 ## Step 3: The API
@@ -161,11 +174,11 @@ Write `create_app(model, engine, key_hashes, max_batch=100)` returning a FastAPI
 
 - `GET /health` → `{"status": "ok", "model_version": model.version}`
 - `GET /teams` → `model.teams`
-- `GET /predictions?home=…&away=…` → one prediction dict plus `"model_version"`
+- `POST /predictions` with a `Fixture` JSON body → one prediction dict plus `"model_version"`
 - `POST /predictions/batch` with a `BatchRequest` body → a list of those dicts; **422** if there are more than `max_batch` fixtures
-- `GET /predictions/log?limit=…` (default 20) → recent rows as dicts with `home`, `away`, `p_home`, `p_draw`, `p_away` and `model_version`
+- `GET /predictions/log?limit=…` (default 20, between 1 and 200) → **the caller's** recent rows as dicts with `home`, `away`, `p_home`, `p_draw`, `p_away` and `model_version`, using `recent(session, client, limit)`
 
-The three `/predictions` endpoints require a valid `X-API-Key` (use `Depends` with the provided `require_key(key_hashes)`), respond **404** if a team isn't in `model.teams`, **422** if home equals away, and log every prediction with `log_predictions(session, predictions, model.version, client)` using a `Session(engine)`.
+The three `/predictions` endpoints require a valid `X-API-Key` (use `Depends` with the provided `require_key(key_hashes)`, which returns a label for the caller's key), respond **404** if a team isn't in `model.teams`, **422** if home equals away (the `Fixture` model already refuses that), and log every prediction with `log_predictions(session, predictions, model.version, client)` using a `Session(engine)`. There's no `GET /predictions`, so a `GET` there gets **405**.
 
 @@starter
 import hashlib
@@ -209,8 +222,9 @@ def log_predictions(session, predictions, version, client):
     session.add_all([PredictionLog(model_version=version, client=client, **p) for p in predictions])
     session.commit()
 
-def recent(session, limit):
-    return list(session.scalars(select(PredictionLog).order_by(PredictionLog.id.desc()).limit(limit)))
+def recent(session, client, limit):
+    stmt = select(PredictionLog).where(PredictionLog.client == client).order_by(PredictionLog.id.desc()).limit(limit)
+    return list(session.scalars(stmt))
 
 # ---- Auth helper (done) ----
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -270,8 +284,9 @@ def log_predictions(session, predictions, version, client):
     session.add_all([PredictionLog(model_version=version, client=client, **p) for p in predictions])
     session.commit()
 
-def recent(session, limit):
-    return list(session.scalars(select(PredictionLog).order_by(PredictionLog.id.desc()).limit(limit)))
+def recent(session, client, limit):
+    stmt = select(PredictionLog).where(PredictionLog.client == client).order_by(PredictionLog.id.desc()).limit(limit)
+    return list(session.scalars(stmt))
 
 # ---- Auth helper (done) ----
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -309,11 +324,9 @@ def create_app(model, engine, key_hashes, max_batch=100):
     async def teams():
         return model.teams
 
-    @app.get("/predictions")
-    async def predict(home: str, away: str, session: Session = Depends(get_session), client: str = Depends(auth)):
-        if home == away:
-            raise HTTPException(status_code=422, detail="A team can't play itself")
-        return predict_and_log([Fixture(home=home, away=away)], session, client)[0]
+    @app.post("/predictions")
+    async def predict(fixture: Fixture, session: Session = Depends(get_session), client: str = Depends(auth)):
+        return predict_and_log([fixture], session, client)[0]
 
     @app.post("/predictions/batch")
     async def predict_batch(body: BatchRequest, session: Session = Depends(get_session), client: str = Depends(auth)):
@@ -325,7 +338,7 @@ def create_app(model, engine, key_hashes, max_batch=100):
     async def prediction_log(limit: int = Query(20, ge=1, le=200), session: Session = Depends(get_session),
                              client: str = Depends(auth)):
         return [{"home": r.home, "away": r.away, "p_home": r.p_home, "p_draw": r.p_draw, "p_away": r.p_away,
-                 "model_version": r.model_version} for r in recent(session, limit)]
+                 "model_version": r.model_version} for r in recent(session, client, limit)]
 
     return app
 
@@ -343,15 +356,17 @@ class StandIn:
     def predict(self, fixtures):
         return [{"home": h, "away": a, "p_home": 0.5, "p_draw": 0.3, "p_away": 0.2} for h, a in fixtures]
 
-KEY = "pp_test_key"
+KEY, OTHER_KEY = "pp_test_key", "pp_other_key"
 
 def build(max_batch=3):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    app = create_app(StandIn(), engine, {hashlib.sha256(KEY.encode()).hexdigest()}, max_batch=max_batch)
+    hashes = {hashlib.sha256(k.encode()).hexdigest() for k in (KEY, OTHER_KEY)}
+    app = create_app(StandIn(), engine, hashes, max_batch=max_batch)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
-AUTH = {"X-API-Key": KEY}
+AUTH, OTHER_AUTH = {"X-API-Key": KEY}, {"X-API-Key": OTHER_KEY}
+FIXTURE = {"home": "Ashford City", "away": "Bramley Rovers"}
 
 async def test_public_endpoints():
     """Health and teams need no key"""
@@ -362,13 +377,13 @@ async def test_public_endpoints():
 async def test_auth_required():
     """Prediction endpoints reject missing and wrong keys"""
     async with build() as c:
-        assert (await c.get("/predictions", params={"home": "Ashford City", "away": "Bramley Rovers"})).status_code == 401
+        assert (await c.post("/predictions", json=FIXTURE)).status_code == 401
         assert (await c.get("/predictions/log", headers={"X-API-Key": "nope"})).status_code == 401
 
 async def test_single_prediction_is_logged():
     """One prediction, with the version, then visible in the log"""
     async with build() as c:
-        r = await c.get("/predictions", params={"home": "Ashford City", "away": "Bramley Rovers"}, headers=AUTH)
+        r = await c.post("/predictions", json=FIXTURE, headers=AUTH)
         assert r.status_code == 200
         assert r.json() == {"home": "Ashford City", "away": "Bramley Rovers", "p_home": 0.5, "p_draw": 0.3,
                             "p_away": 0.2, "model_version": "stand-in-1"}
@@ -378,8 +393,25 @@ async def test_single_prediction_is_logged():
 async def test_errors():
     """Unknown teams 404; same team 422"""
     async with build() as c:
-        assert (await c.get("/predictions", params={"home": "Ashford City", "away": "Real Madrid"}, headers=AUTH)).status_code == 404
-        assert (await c.get("/predictions", params={"home": "Ashford City", "away": "Ashford City"}, headers=AUTH)).status_code == 422
+        assert (await c.post("/predictions", json={"home": "Ashford City", "away": "Real Madrid"}, headers=AUTH)).status_code == 404
+        assert (await c.post("/predictions", json={"home": "Ashford City", "away": "Ashford City"}, headers=AUTH)).status_code == 422
+
+async def test_get_is_not_allowed():
+    """Predicting writes to the log, so GET /predictions is 405 and logs nothing"""
+    async with build() as c:
+        r = await c.get("/predictions", params=FIXTURE, headers=AUTH)
+        assert r.status_code == 405, f"expected 405 Method Not Allowed, got {r.status_code}"
+        assert (await c.get("/predictions/log", headers=AUTH)).json() == []
+
+async def test_log_is_per_key():
+    """One key's predictions never appear in another key's log"""
+    async with build() as c:
+        await c.post("/predictions", json=FIXTURE, headers=AUTH)
+        await c.post("/predictions", json={"home": "Castleton United", "away": "Ashford City"}, headers=OTHER_AUTH)
+        mine = (await c.get("/predictions/log", headers=AUTH)).json()
+        theirs = (await c.get("/predictions/log", headers=OTHER_AUTH)).json()
+        assert [row["home"] for row in mine] == ["Ashford City"]
+        assert [row["home"] for row in theirs] == ["Castleton United"]
 
 async def test_batch():
     """Batches are predicted, logged newest first, and capped"""
@@ -499,11 +531,9 @@ def create_app(model, engine, key_hashes, max_batch=100):
     async def health():
         return {"status": "ok", "model_version": model.version}
 
-    @app.get("/predictions")
-    async def predict(home: str, away: str, session: Session = Depends(get_session), client: str = Depends(auth)):
-        if home == away:
-            raise HTTPException(status_code=422, detail="A team can't play itself")
-        return predict_and_log([Fixture(home=home, away=away)], session, client)[0]
+    @app.post("/predictions")
+    async def predict(fixture: Fixture, session: Session = Depends(get_session), client: str = Depends(auth)):
+        return predict_and_log([fixture], session, client)[0]
 
     @app.post("/predictions/batch")
     async def predict_batch(body: BatchRequest, session: Session = Depends(get_session), client: str = Depends(auth)):
@@ -514,7 +544,8 @@ def create_app(model, engine, key_hashes, max_batch=100):
     @app.get("/predictions/log")
     async def prediction_log(limit: int = Query(20, ge=1, le=200), session: Session = Depends(get_session),
                              client: str = Depends(auth)):
-        rows = session.scalars(select(PredictionLog).order_by(PredictionLog.id.desc()).limit(limit))
+        rows = session.scalars(select(PredictionLog).where(PredictionLog.client == client)
+                               .order_by(PredictionLog.id.desc()).limit(limit))
         return [{"home": r.home, "away": r.away, "p_home": r.p_home, "model_version": r.model_version} for r in rows]
 
     return app
@@ -528,7 +559,7 @@ headers = {"X-API-Key": "my-secret-key"}
 
 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
     print((await client.get("/health")).json())
-    r = await client.get("/predictions", params={"home": "Fairhaven FC", "away": "Lakeside Rangers"}, headers=headers)
+    r = await client.post("/predictions", json={"home": "Fairhaven FC", "away": "Lakeside Rangers"}, headers=headers)
     print(r.json())
     fixtures = [{"home": "Ashford City", "away": "Bramley Rovers"}, {"home": "Riverside United", "away": "Thornbury Athletic"}]
     for p in (await client.post("/predictions/batch", json={"fixtures": fixtures}, headers=headers)).json():
@@ -561,29 +592,46 @@ git clone https://github.com/itschu/python-course-beginner-to-advanced.git
 cd python-course-beginner-to-advanced/backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env                     # local settings, including the development key's hash
 python -m training.train_model
-pytest -q
+pytest -q                                # needs no .env: the tests set their own keys
 uvicorn app.main:app --reload            # then open http://localhost:8000/docs
 ```
 
-Click **Authorize** in the docs page, enter the development key `dev-key`, and try the endpoints. Then build and run the container:
+The app refuses to start without `API_KEY_HASHES`: there is no key that works by default. The `.env` you copied sets it to the hash of the development key `dev-key`, which is published in the README and so is fine on your machine and nowhere else; the app logs a warning at startup to remind you. Click **Authorize** in the docs page, enter `dev-key`, and try the endpoints: `POST /predictions` with a fixture, a batch, then `GET /predictions/log`, which shows only the predictions made with your key. Or use curl:
 
 ```bash
-docker build -t match-api .
-docker run -p 8000:8000 match-api
+curl -H "X-API-Key: dev-key" -H "Content-Type: application/json" \
+     -d '{"home": "Fairhaven FC", "away": "Lakeside Rangers"}' http://localhost:8000/predictions
+curl -H "X-API-Key: dev-key" "http://localhost:8000/predictions/log?limit=5"
 ```
 
-Two differences from the browser version are worth noticing in the code:
+Then make a real key for the container, since the image holds no key hashes (`.dockerignore` keeps `.env` out of it):
+
+```bash
+python -c "import secrets; print('pp_' + secrets.token_urlsafe(24))"    # your key: keep it secret
+python -m app.security <the key you just made>                          # its hash
+docker build -t match-api .
+docker run -p 8000:8000 -e API_KEY_HASHES=<the hash> match-api
+```
+
+Without `-e API_KEY_HASHES`, the app won't start: the container's log fills with the configuration error, and its health check reports it unhealthy ([Configuration, logging and deployment](/learn/backend/deployment) explains why the container itself keeps running with two workers). To run it with PostgreSQL, use the Compose file in that lesson; `DATABASE_URL` values starting `postgres://` or `postgresql://` both work, because the app points them at its bundled `psycopg` driver.
+
+Differences from the browser version worth noticing in the code:
 
 - The prediction endpoints are plain `def`, so on a real server FastAPI runs them in a thread pool while the event loop handles other requests.
 - The model is loaded in the lifespan handler and trained by a separate script (or during the Docker build), never per request.
+- `CORS_ORIGINS` lists the web pages allowed to call the API from a browser, and `init_db` takes a PostgreSQL advisory lock so several workers starting together don't race to create the tables.
+- Logged times are stored in UTC and returned with their offset (`...Z`), so clients never mistake them for local time.
 
 ## Extensions
 
-1. **Results and live evaluation.** Add `POST /results` to record final scores, and `GET /metrics` that computes the log loss of logged predictions against results, per model version.
+1. **Results and live evaluation.** Add `POST /results` to record final scores, and a nightly job ([Background jobs and webhooks](/learn/backend/background-jobs-and-webhooks)) that computes the log loss of logged predictions against results, per model version, served from `GET /metrics`.
 2. **Value bets.** Add an endpoint that takes bookmaker odds for a fixture and returns any outcome with positive expected value, using Phase 6's blending and staking rules.
-3. **PostgreSQL.** Run it with Docker Compose and a PostgreSQL service, and manage the schema with Alembic migrations.
-4. **Deploy it** to Render, Railway or Fly.io with a managed database, a real API key, and the health check pointing at `/health`.
+3. **PostgreSQL and migrations.** Run it with the Compose file from [Configuration, logging and deployment](/learn/backend/deployment), replace `create_all` with Alembic migrations run as a release step, and add the CI workflow from [Testing APIs](/learn/backend/testing-apis).
+4. **Observability.** Log JSON with request ids, count requests and latency per route, and define an SLO for `POST /predictions` ([Observability](/learn/backend/observability)).
+5. **A second model version** served in shadow, then as a canary, as in [Serving machine learning models](/learn/backend/serving-ml-models).
+6. **Deploy it** to Render, Railway or Fly.io with a managed database, a real API key, and the health check pointing at `/health`.
 
 :::tip Portfolio piece
 A deployed, tested, documented API serving a model you trained and evaluated yourself is one of the strongest portfolio projects there is: it shows ML, software engineering and operations in one place. Link the live `/docs` page and the repository from your CV.

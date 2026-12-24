@@ -90,7 +90,9 @@ docker run -p 8000:8000 -e API_KEY_HASHES=<your hash> match-api
 ```
 
 `-e API_KEY_HASHES=…` is required: the image holds no key hashes (`.dockerignore` keeps `.env` out), and
-the container exits at startup without one. The image installs the dependencies, trains the model at
+the app refuses to start without one. With a single worker the container exits; with several (`--workers 2`),
+Uvicorn keeps restarting the failing workers, so the container stays up, logs the error repeatedly and is
+reported unhealthy. Either way, no request is served without a key. The image installs the dependencies, trains the model at
 build time, runs as a non-root user, and has a health check. For anything beyond a demo, point `DATABASE_URL` at a managed PostgreSQL database
 (Neon, Supabase, or your cloud provider's): a SQLite file inside a container disappears when the
 container is replaced.
