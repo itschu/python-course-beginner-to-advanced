@@ -1,11 +1,11 @@
 ---
 title: "Checkpoint: Python for the Backend"
-summary: HTTP, FastAPI, validation, databases, security, testing and serving models, in one test.
-minutes: 75
+summary: HTTP, FastAPI, validation, databases and transactions, query performance, security, caching, testing, serving models, background jobs and webhooks, streaming, deployment and observability, in one test.
+minutes: 120
 kind: checkpoint
 ---
 
-**Passing standard:** all three exercises pass and you score at least 9/12 on the quiz.
+**Passing standard:** all five exercises pass, and you score at least 9/12 on the first quiz and 9/12 on the second.
 
 :::quiz phase8-final Phase 8 quiz
 ? A client creates a new bet successfully. Which status code fits best?
@@ -14,11 +14,11 @@ kind: checkpoint
 - [ ] 204 No Content
 > 201 for a newly created resource; 204 for success with no body (such as a delete).
 
-? Which request should never change data on the server?
-- [x] GET
-- [ ] POST
-- [ ] PATCH
-> GETs must be safe to repeat, cache and prefetch.
+? A prediction endpoint stores every prediction it makes in a log used to evaluate the model. Which method should it use?
+- [ ] GET, because it only returns data
+- [x] POST, because it changes server state (a new log row)
+- [ ] PUT, because it's idempotent
+> GETs must be safe: browsers prefetch them, caches replay them and crawlers follow them, and each would add rows to the log.
 
 ? An endpoint is declared `async def get_match(match_id: int)`. What does a request to `/matches/seven` get?
 - [x] A 422 response, without the function running
@@ -79,6 +79,81 @@ kind: checkpoint
 - [ ] SQLite can't handle more than ten rows
 - [ ] Containers can't use SQLite
 > Use a managed database (or at least a persistent volume) in production.
+:::
+
+:::quiz phase8-production Phase 8 quiz: production systems
+? Two requests each read a wallet balance of £100 and each pay an £80 invoice from it. Both succeed. Which change fixes it most simply?
+- [x] `UPDATE wallets SET balance_pence = balance_pence - 8000 WHERE id = ? AND balance_pence >= 8000`, and check the row count
+- [ ] Run the server with one worker
+- [ ] Add an index on the wallet id
+- [ ] Check the balance twice
+> One atomic statement checks and changes the row. Async requests interleave even in one process.
+
+? Money is stored as `REAL` and totals are occasionally a penny out. What's the fix?
+- [ ] Round to two places before saving
+- [x] Integer pence (or `NUMERIC`), with a currency column
+- [ ] Store it as text
+> Floats can't represent most decimal amounts exactly.
+
+? A page sends 1 query for 50 orders, then 1 query per order for its lines. What is this, and what fixes it in SQLAlchemy?
+- [ ] A slow index; add more indexes
+- [x] An N+1; load the lines with `selectinload`, and count queries in a test
+- [ ] A deadlock; retry the request
+> Fifty round trips are slow on any database; one extra query for all lines is not.
+
+? Page 3,000 of a list using `OFFSET` takes seconds. What's the better design?
+- [x] Keyset pagination: a cursor holding the last row's sort key, with an index on it
+- [ ] A bigger `LIMIT`
+- [ ] Cache every page
+> `OFFSET` makes the database walk past every skipped row; a keyset query starts where the last page ended.
+
+? Four workers each run an in-memory rate limiter of 100 requests per minute per key. What does a client get?
+- [ ] 100 a minute
+- [x] Up to 400 a minute; shared limits need a shared store such as Redis
+- [ ] 25 a minute
+> Each process counts separately.
+
+? A cached "best-sellers" entry expires and the database spikes to 100% CPU for a few seconds every hour. What helps?
+- [ ] A longer TTL alone
+- [x] Stopping the stampede: single-flight loading, jittered TTLs, or serving stale while refreshing
+- [ ] Removing the cache
+> Every request misses at once and goes to the database together.
+
+? A payment provider's webhook sometimes arrives twice, and invoices are credited twice. What's the robust fix?
+- [ ] Ask the provider to stop retrying
+- [x] Store each event id under a unique constraint, enqueue the work in the same transaction, and make the handler's change conditional
+- [ ] Process webhooks only during business hours
+> Providers deliver at least once. Deduplicate by event id, and make the effect idempotent too.
+
+? A queue redelivers a job if the worker dies. The job sends an email. What stops a second email after a crash?
+- [ ] Acknowledging the job before sending
+- [x] An idempotency key derived from the job, passed to the email provider (or a "sent" record checked before sending)
+- [ ] A longer lease
+> Acknowledging first turns a crash into a lost email. A stable key lets the retry be recognised.
+
+? A customer-facing page shows parcel status updates pushed by the server; the page never sends anything back. What fits best?
+- [x] Server-sent events
+- [ ] WebSockets
+- [ ] Polling every second
+> One-way updates over plain HTTP, with reconnection and `Last-Event-ID` built into browsers.
+
+? Chat messages reach only some users in a room when the API runs four workers. Why?
+- [ ] WebSockets don't support several workers
+- [x] Each worker only knows its own connections; publish through a shared broker such as Redis pub/sub
+- [ ] Messages are too long
+> Fan-out across processes needs a shared channel.
+
+? Average latency is flat at 120 ms, but users complain. What do you look at?
+- [ ] CPU usage
+- [x] p95 and p99 per route, from histogram buckets merged across servers
+- [ ] The average over a longer window
+> Averages hide the slow minority, and percentiles can't be averaged across servers.
+
+? Which alert should wake someone at night?
+- [ ] CPU above 80%
+- [x] The SLO's error budget burning at more than 14 times the sustainable rate over both the last hour and the last 5 minutes
+- [ ] One container restarted
+> Page on user-facing symptoms that threaten the SLO, with a long and a short window.
 :::
 
 :::exercise cp8-crud A small CRUD API
@@ -321,6 +396,183 @@ async def test_validation_and_isolation():
         assert (await c.post("/predict", json={"elo_diff": 0})).json()["id"] == 1
 :::
 
+:::exercise cp8-webhook A webhook processed once
+A gym-membership platform receives `payment.succeeded` webhooks from its card provider. Each request has a raw body (bytes) and a `Webhook-Signature` header of the form `t=<unix seconds>,v1=<hex>`, where the hex is the HMAC-SHA256 of `f"{t}."` plus the body, keyed with `SECRET`. The starter creates the tables `events(event_id TEXT PRIMARY KEY)` and `memberships(member_id TEXT PRIMARY KEY, paid_until TEXT, payments INTEGER)`.
+
+Write `handle(conn, header, body, now)` that returns an HTTP status code:
+
+- **400** if the header is malformed, the signature doesn't match (compare in constant time), or `t` is more than 300 seconds from `now`;
+- otherwise parse the JSON body (`{"id": ..., "member": ..., "paid_until": ...}`), and in **one transaction** record the event id and, only if it's new, set the member's `paid_until` and add 1 to `payments`. Return **200** for both new and duplicate events.
+
+@@starter
+import hashlib
+import hmac
+import json
+import sqlite3
+
+SECRET = b"whsec_gym_9f2"
+
+def setup():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""CREATE TABLE events (event_id TEXT PRIMARY KEY);
+        CREATE TABLE memberships (member_id TEXT PRIMARY KEY, paid_until TEXT, payments INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO memberships VALUES ('M-1001', '2026-11-30', 4), ('M-1002', '2026-12-15', 9);""")
+    return conn
+
+def handle(conn, header, body, now):
+    event = json.loads(body)
+    with conn:
+        conn.execute("UPDATE memberships SET paid_until = ?, payments = payments + 1 WHERE member_id = ?",
+                     (event["paid_until"], event["member"]))
+    return 200
+
+@@solution
+import hashlib
+import hmac
+import json
+import sqlite3
+
+SECRET = b"whsec_gym_9f2"
+
+def setup():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""CREATE TABLE events (event_id TEXT PRIMARY KEY);
+        CREATE TABLE memberships (member_id TEXT PRIMARY KEY, paid_until TEXT, payments INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO memberships VALUES ('M-1001', '2026-11-30', 4), ('M-1002', '2026-12-15', 9);""")
+    return conn
+
+def handle(conn, header, body, now):
+    parts = dict(p.strip().partition("=")[::2] for p in header.split(",") if "=" in p)
+    t, sig = parts.get("t", ""), parts.get("v1", "")
+    if not t.isdigit() or not sig:
+        return 400
+    expected = hmac.new(SECRET, f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, sig) or abs(now - int(t)) > 300:
+        return 400
+    event = json.loads(body)
+    with conn:
+        new = conn.execute("INSERT INTO events VALUES (?) ON CONFLICT DO NOTHING RETURNING event_id", (event["id"],)).fetchone()
+        if new:
+            conn.execute("UPDATE memberships SET paid_until = ?, payments = payments + 1 WHERE member_id = ?",
+                         (event["paid_until"], event["member"]))
+    return 200
+
+@@tests
+import hashlib
+import hmac
+import json
+
+NOW = 1_798_000_000
+
+def _signed(event, t=NOW):
+    body = json.dumps(event).encode()
+    return f"t={t},v1=" + hmac.new(SECRET, f"{t}.".encode() + body, hashlib.sha256).hexdigest(), body
+
+def _member(conn, member):
+    return conn.execute("SELECT paid_until, payments FROM memberships WHERE member_id = ?", (member,)).fetchone()
+
+def test_applied_once():
+    """A delivery and two retries extend the membership once"""
+    conn = setup()
+    header, body = _signed({"id": "evt_1", "member": "M-1001", "paid_until": "2026-12-31"})
+    assert [handle(conn, header, body, NOW + s) for s in (1, 20, 90)] == [200, 200, 200]
+    assert _member(conn, "M-1001") == ("2026-12-31", 5)
+
+def test_bad_signatures():
+    """Tampered, unsigned, malformed and stale requests are 400 and change nothing"""
+    conn = setup()
+    header, body = _signed({"id": "evt_2", "member": "M-1002", "paid_until": "2027-01-15"})
+    assert handle(conn, header, body.replace(b"2027-01-15", b"2030-01-15"), NOW) == 400
+    assert handle(conn, "", body, NOW) == 400
+    assert handle(conn, "t=abc,v1=00", body, NOW) == 400
+    assert handle(conn, header, body, NOW + 301) == 400
+    assert _member(conn, "M-1002") == ("2026-12-15", 9)
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+def test_two_events():
+    """Two different events are two payments"""
+    conn = setup()
+    for i, until in enumerate(["2026-12-31", "2027-01-31"]):
+        header, body = _signed({"id": f"evt_{i}", "member": "M-1001", "paid_until": until})
+        assert handle(conn, header, body, NOW) == 200
+    assert _member(conn, "M-1001") == ("2027-01-31", 6)
+
+def test_constant_time():
+    """Uses hmac.compare_digest"""
+    assert "compare_digest" in source
+
+@@hint
+Verify first and return 400 early. Then, inside `with conn:`, insert the event id with `ON CONFLICT DO NOTHING RETURNING event_id`, and update the membership only if a row came back.
+:::
+
+:::exercise cp8-red RED metrics per route
+A ticket-booking service writes one record per request: a dict with `"route"` (the route template), `"status"` and `"ms"`. Write `red_report(records, seconds)` returning a dict keyed by route, each value a dict with:
+
+- `"rate"`: requests per second over the period (`count / seconds`), rounded to 2 places;
+- `"error_rate"`: the fraction of requests with status 500 or above, rounded to 4 places (4xx are the client's mistakes, not errors of the service);
+- `"p95_ms"`: the 95th percentile of `ms`, using the nearest-rank method: sort the durations and take the value at position `ceil(0.95 * n)` (counting from 1).
+
+@@starter
+def red_report(records, seconds):
+    report = {}
+    for r in records:
+        report.setdefault(r["route"], {"rate": 0, "error_rate": 0, "p95_ms": 0})
+    return report
+
+@@solution
+import math
+
+def red_report(records, seconds):
+    by_route = {}
+    for r in records:
+        by_route.setdefault(r["route"], []).append(r)
+    report = {}
+    for route, rows in by_route.items():
+        durations = sorted(r["ms"] for r in rows)
+        n = len(rows)
+        report[route] = {
+            "rate": round(n / seconds, 2),
+            "error_rate": round(sum(r["status"] >= 500 for r in rows) / n, 4),
+            "p95_ms": durations[math.ceil(0.95 * n) - 1],
+        }
+    return report
+
+@@tests
+def _records():
+    rows = [{"route": "/shows/{show_id}", "status": 200, "ms": ms} for ms in range(1, 101)]
+    rows += [{"route": "/bookings", "status": s, "ms": 40} for s in [201] * 15 + [409] * 3 + [503] * 2]
+    return rows
+
+def test_rates_and_errors():
+    """Rate per second, and only 5xx count as errors"""
+    report = red_report(_records(), seconds=60)
+    assert report["/shows/{show_id}"]["rate"] == 1.67
+    assert report["/bookings"]["rate"] == 0.33
+    assert report["/bookings"]["error_rate"] == 0.1, "409 is the client's problem; only the two 503s are errors"
+    assert report["/shows/{show_id}"]["error_rate"] == 0.0
+
+def test_p95_nearest_rank():
+    """The 95th of 100 sorted durations"""
+    report = red_report(_records(), seconds=60)
+    assert report["/shows/{show_id}"]["p95_ms"] == 95
+    assert report["/bookings"]["p95_ms"] == 40
+
+def test_unsorted_input_and_small_samples():
+    """Order doesn't matter; with 3 values the p95 is the largest"""
+    rows = [{"route": "/x", "status": 200, "ms": ms} for ms in [30, 10, 900]]
+    assert red_report(rows, seconds=1)["/x"] == {"rate": 3.0, "error_rate": 0.0, "p95_ms": 900}
+
+def test_not_the_mean():
+    """A slow tail shows in the p95, not hidden by an average"""
+    rows = [{"route": "/y", "status": 200, "ms": 20}] * 90 + [{"route": "/y", "status": 200, "ms": 2000}] * 10
+    assert red_report(rows, seconds=10)["/y"]["p95_ms"] == 2000
+
+@@hint
+Group the records by route first. For the percentile, sort the durations and index `math.ceil(0.95 * n) - 1`.
+:::
+
 ## Phase 8 complete
 
-You can now build, secure, test and ship web services in Python, and serve your own models behind them. Combined with the earlier phases, you have the whole pipeline: data, models, honest evaluation, and an API that puts predictions in other people's hands. Next, Phase 9 builds applications on large language models: structured output, tool calls, evaluation and serving. Then comes a second language: Phase 10 starts Rust from zero, which leads to running models in Rust (Phase 12), programming microcontrollers (Phase 13) and putting your models on them (Phase 14). Phase 15 brings everything together in a capstone project, and looks at how to turn these skills into a career.
+You can now build, secure, test and ship web services in Python, and keep them correct and fast in production: schemas that refuse bad data, transactions that survive concurrent requests, queries that stay quick as tables grow, caches and rate limits, background jobs and webhooks that take effect exactly once, live updates over SSE and WebSockets, and the logs, metrics and traces that tell you what's happening. With your own model behind the API, you have the whole pipeline: data, models, honest evaluation, and a service that puts predictions in other people's hands.
+
+Next, **Phase 9, LLM Engineering**, applies all of this to applications built on large language models. You'll get structured, validated output from a model with Pydantic, let it call your own functions as tools with limits on steps, cost and permissions, defend against prompt injection, and build evaluation sets so you can tell whether a prompt or model change really helped. The streaming endpoints, background jobs, rate limits and observability from this phase are exactly what an LLM service needs, and the phase ends with a customer-support assistant that answers from a knowledge base and is tested before it ships. After that comes a second language: Phase 10 starts Rust from zero, which leads to running models in Rust (Phase 12), programming microcontrollers (Phase 13) and putting your models on them (Phase 14). Phase 15 brings everything together in a capstone project, and looks at how to turn these skills into a career.
