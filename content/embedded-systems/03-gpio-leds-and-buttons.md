@@ -1,7 +1,7 @@
 ---
 title: "GPIO: LEDs, buttons and debouncing"
-summary: Drive outputs and read inputs with MicroPython's Pin class, write a polling main loop, and debounce a noisy switch.
-minutes: 55
+summary: Drive outputs and read inputs with MicroPython's Pin class, understand pad drive strength, write a polling main loop, debounce a noisy switch, and wire safety inputs so a broken wire fails safe.
+minutes: 70
 kind: lesson
 ---
 
@@ -29,6 +29,12 @@ print(pico_sim.waveform(15, step_ms=100))
 ```
 
 On a real board, wire an LED and a 330 Ω resistor from GP15 to ground ([Electronics essentials](/learn/embedded-systems/electronics-essentials)).
+
+### How strong is a pin?
+
+An output pin isn't a perfect switch to 3.3 V or 0 V: it has some resistance, so the more current you draw, the further its voltage sags. Each RP2040 pin's **pad** has a programmable **drive strength** of 2, 4, 8 or 12 mA (4 mA after reset). That figure is the current at which the pin still guarantees a valid high or low level; draw more and the voltage drops below the logic thresholds, the LED dims, and the chip warms up. The 12 mA figure in [Electronics essentials](/learn/embedded-systems/electronics-essentials) assumes the pad has been set to its strongest. Pads also have a slew-rate setting: slow edges cause less electrical noise on long wires, fast edges are needed for fast signals. MicroPython leaves both at their defaults unless you change the pad register.
+
+The practical rule doesn't change: a pin drives a signal or an indicator LED, and anything that needs real current goes through a transistor.
 
 ## Inputs
 
@@ -144,6 +150,24 @@ print("presses counted:", presses)
 ```
 
 Debouncing adds 20 ms of delay, which no human notices. You can also debounce in hardware with a resistor and capacitor, but software is free.
+
+## Inputs that fail safe
+
+On a packaging machine, the guard door has a switch, and the motor may only run while the door is shut. Which way round should that switch be wired?
+
+One option is a switch that **closes when the door opens**, pulling the pin low to say "danger". It works on the bench. Now imagine the wire to the switch is cut by a forklift, or its connector vibrates loose: the pin sits at its pull-up, reads 1, "no danger", and the machine runs with the door wide open. The failure is silent. Safety engineers turn the question around: **what does the input read when something breaks, and is that the safe state?**
+
+The industry answer is the **closed-circuit principle**: a **normally closed** (NC) contact that is held closed only while the door is shut, wired from the pin to ground with a pull-up. Current flows only when everything is in order:
+
+| Situation | Contact | Pin reads | Meaning |
+| --- | --- | --- | --- |
+| Door shut | closed | 0 | safe to run |
+| Door open | open | 1 | stop |
+| Wire cut or connector loose | open circuit | 1 | stop |
+
+Every failure of the wire looks like "door open", so the machine stops. The same idea appears everywhere: an emergency-stop button opens a contact rather than closing one, a car's brake-light switch circuit is monitored for open circuits, and an infusion pump's door sensor stops the pump if it can't confirm the door is latched.
+
+Two more rules go with it. **Stopping is never debounced**: the motor stops on the first reading that says "open", because a 20 ms delay in a safety stop is 20 ms of a hand in a machine. **Restarting is deliberate**: when the door shuts again, the machine must not restart by itself; an operator presses Start. (Real machine-safety functions use certified safety relays or controllers with two redundant channels, under standards such as ISO 13849. Your firmware is the extra layer, not the only one.)
 
 ## Practice
 
@@ -262,6 +286,109 @@ def test_none():
 Adapt the `Debouncer` class from the lesson into the function: keep `state`, `candidate` and `since`, and increase a counter when the accepted state becomes 0.
 :::
 
+:::exercise emb-guard-interlock A fail-safe guard interlock
+Write `run_machine(duration_ms)` for the packaging machine above. Inside the function, set up:
+
+- GP15: the guard's normally closed contact to ground, `Pin.IN` with `Pin.PULL_UP`. **0 means the guard is shut**; 1 means open or a broken wire.
+- GP14: the Start button to ground, `Pin.IN` with `Pin.PULL_UP` (0 while pressed).
+- GP16: the motor enable, `Pin.OUT`, starting at 0.
+
+Then poll every 1 ms for `duration_ms` milliseconds:
+
+- If the guard reads 1, switch the motor off **immediately** (no debouncing on the stop).
+- The motor switches on only on a new press of Start (a 1 to 0 change on GP14) while the guard has read 0 **continuously for at least 50 ms**.
+- After any stop, the motor stays off until the next qualifying Start press, even if the guard shuts again.
+
+@@starter
+from machine import Pin
+import time
+
+def run_machine(duration_ms):
+    pass
+
+@@solution
+from machine import Pin
+import time
+
+def run_machine(duration_ms):
+    guard = Pin(15, Pin.IN, Pin.PULL_UP)
+    start = Pin(14, Pin.IN, Pin.PULL_UP)
+    motor = Pin(16, Pin.OUT, value=0)
+    closed_since = None
+    last_start = start.value()
+    began = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), began) < duration_ms:
+        now = time.ticks_ms()
+        if guard.value():
+            motor.value(0)
+            closed_since = None
+        elif closed_since is None:
+            closed_since = now
+        pressed = start.value()
+        if last_start == 1 and pressed == 0:
+            if closed_since is not None and time.ticks_diff(now, closed_since) >= 50:
+                motor.value(1)
+        last_start = pressed
+        time.sleep_ms(1)
+
+@@tests
+import pico_sim
+
+def scenario(guard_changes, start_presses, duration=1000):
+    """guard_changes: [(time_ms, level)]; start_presses: [time_ms]. Returns the motor's history."""
+    pico_sim.reset()
+    for at, level in guard_changes:
+        pico_sim.set_input(15, level, at_ms=at)
+    for at in start_presses:
+        pico_sim.press(14, at_ms=at, hold_ms=40)
+    run_machine(duration)
+    return pico_sim.history(16)
+
+def motor_on_at(history, t):
+    level = 0
+    for when, value in history:
+        if when <= t:
+            level = value
+    return level
+
+def test_starts():
+    """Starts on a Start press once the guard has been shut for 50 ms"""
+    h = scenario([(10, 0)], [200])
+    assert motor_on_at(h, 190) == 0 and motor_on_at(h, 205) == 1, h
+
+def test_stops_at_once():
+    """Opening the guard stops the motor within a few milliseconds"""
+    h = scenario([(10, 0), (400, 1)], [200])
+    assert motor_on_at(h, 395) == 1 and motor_on_at(h, 403) == 0, h
+
+def test_glitch_stops():
+    """Even a 2 ms open (a loose wire) stops it: no debouncing on the stop"""
+    h = scenario([(10, 0), (400, 1), (402, 0)], [200])
+    assert motor_on_at(h, 405) == 0 and motor_on_at(h, 999) == 0, h
+
+def test_no_auto_restart():
+    """Shutting the guard again doesn't restart it; a new Start press does"""
+    h = scenario([(10, 0), (400, 1), (450, 0)], [200, 700])
+    assert motor_on_at(h, 650) == 0, h
+    assert motor_on_at(h, 710) == 1, h
+
+def test_guard_not_settled():
+    """Start is ignored if the guard shut less than 50 ms ago"""
+    h = scenario([(180, 0)], [200])
+    assert motor_on_at(h, 999) == 0, h
+
+def test_guard_open():
+    """Start is ignored while the guard is open (the default: a broken wire reads open)"""
+    h = scenario([], [200, 500])
+    assert motor_on_at(h, 999) == 0, h
+
+@@hint
+Keep `closed_since`: the time the guard was first seen shut, or `None` while it's open. Each pass, a guard reading of 1 switches the motor off and sets `closed_since = None`.
+
+@@hint
+Detect the Start press the same way as in the toggle exercise (`last == 1 and now == 0`), and only switch on if `closed_since` is not `None` and `time.ticks_diff(now, closed_since) >= 50`.
+:::
+
 :::quiz emb-gpio-check Quick check
 ? With `Pin(14, Pin.IN, Pin.PULL_UP)` and a button to ground, what does `value()` return while pressed?
 - [x] 0
@@ -273,6 +400,12 @@ Adapt the `Debouncer` class from the lesson into the function: keep `state`, `ca
 - [x] The tick counter wraps around, and ticks_diff handles the wrap correctly
 - [ ] ticks_ms returns a string
 > MicroPython keeps ticks small so they fit in a small integer.
+
+? A machine's guard switch is wired so that a shut door closes a contact to ground (pull-up on the pin). Why is this "normally closed" wiring preferred for safety inputs?
+- [ ] It uses less current
+- [x] A cut wire or loose connector reads the same as an open door, so failures stop the machine
+- [ ] It needs no debouncing
+> Ask what every failure looks like at the pin, and make that the safe state.
 
 ? A single press is counted three times. What's the likely cause?
 - [ ] A broken button

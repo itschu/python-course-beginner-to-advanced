@@ -1,7 +1,7 @@
 ---
 title: Electronics essentials
-summary: Voltage, current and resistance, Ohm's law, LED resistors, voltage dividers, pull-up resistors, logic levels and reading a datasheet.
-minutes: 50
+summary: Voltage, current and resistance, LED resistors, driving loads with MOSFETs and flyback diodes, decoupling, RC time constants, dividers, pull-ups, logic levels and level shifting, ADC accuracy, schematics and datasheets.
+minutes: 70
 kind: lesson
 ---
 
@@ -60,6 +60,74 @@ Resistors come in standard values (the E12 series: 100, 120, 150, 180, 220, 270,
 An RP2040 GPIO pin can safely supply about 12 mA, and the whole chip about 50 mA. Motors, relays, speakers and long LED strips need far more: drive them through a transistor or a driver board, never directly from a pin. And never connect a 5 V signal to a 3.3 V pin.
 :::
 
+## Driving bigger loads: MOSFETs and flyback diodes
+
+A solenoid valve, a relay, a heater or a motor needs amps, often at 12 or 24 V. The pin's job is only to **switch** something that can carry that current. The usual part is an N-channel **MOSFET** used as a low-side switch: the load sits between the supply and the MOSFET's drain, the source goes to ground, and the GPIO drives the gate.
+
+```text
+ +24 V ──────┬──────────┐
+             │          │
+          [ load ]   ──►|──  flyback diode: cathode (|) to +24 V
+             │          │
+             ├──────────┘
+             │ drain
+ GPIO ─[100 Ω]─┤ gate   N-channel MOSFET
+             │ source
+ GND ──[100 kΩ from gate to GND keeps it off while the pin floats at reset]
+```
+
+Three things decide whether this works:
+
+1. **Gate voltage.** A MOSFET's on-resistance, $R_{DS(on)}$, depends on the voltage on its gate. Many MOSFETs are specified at a 10 V gate, and with only 3.3 V they're barely on. Look for a **logic-level** part whose datasheet gives $R_{DS(on)}$ at 2.5 V or 3.3 V.
+2. **Heat.** A switch that's on dissipates $P = I^2 \times R_{DS(on)}$:
+
+```python
+# A 24 V solenoid valve on a dosing pump draws 0.5 A. How hot does the MOSFET switching it get?
+current = 0.5
+for gate, rds_on in [("logic-level MOSFET, 3.3 V gate", 0.05), ("standard MOSFET, 3.3 V gate", 2.0)]:
+    print(f"{gate:<32} R_DS(on) {rds_on:>5} Ω -> {current ** 2 * rds_on:.3f} W")
+```
+
+   Half a watt in a small package gets too hot to touch, and keeps getting hotter. The logic-level part barely warms up. (The figures are illustrative; take yours from the datasheet, at your gate voltage.)
+3. **The flyback diode.** A coil (a relay, a solenoid, a motor) stores energy in its magnetic field, and its current can't stop instantly. Switch it off and the voltage across it jumps until the current finds a path, $V = L \, di/dt$:
+
+```python
+# Switching off a relay coil: V = L × di/dt
+inductance_h = 0.1        # 100 mH, a typical small relay coil
+current_a = 0.05          # 50 mA through it
+switch_off_s = 1e-6       # the transistor turns off in about a microsecond
+print(f"spike without a diode: {inductance_h * current_a / switch_off_s:,.0f} V")
+```
+
+   In practice that spike punches through the MOSFET instead, and destroys it, sometimes after weeks of working. A diode across the coil, pointing "backwards" (cathode to the positive supply), gives the current a path to circulate and die away. Every inductive load needs one. Motor drivers and relay modules usually include them: check before you rely on it. [Motors and PID control](/learn/embedded-systems/motors-and-pid-control) covers motors and H-bridges.
+
+## Decoupling capacitors
+
+When a chip switches, it draws current in short spikes, and the thin wires back to the power supply can't deliver it fast enough: the supply voltage at the chip dips for nanoseconds. Enough of those dips and a microcontroller resets, or an ADC reading jumps. The cure is a **decoupling capacitor**, typically 100 nF, as close as possible to every power pin, plus a larger one (10 µF or so) where power enters the board. The board's capacitors act as tiny local batteries for those spikes. The Pico board already has them; a sensor you wire up on a breadboard with long leads may need its own.
+
+## RC time constants
+
+A resistor charging a capacitor is the most common timing circuit in electronics: hardware debouncing, power-on reset delays, filters, and the rising edges of an I2C bus. The voltage rises along a curve with **time constant** $\tau = R \times C$: after one $\tau$ it has reached 63% of the supply, and after about five it's essentially there. The time to reach a particular voltage is
+
+$$
+t = -RC \ln\left(1 - \frac{V_{target}}{V_{supply}}\right)
+$$
+
+```python
+import math
+
+def rc_time_to(v_target, v_supply, r_ohms, c_farads):
+    """Seconds for a capacitor charging through a resistor to reach v_target."""
+    return -r_ohms * c_farads * math.log(1 - v_target / v_supply)
+
+tau = 10_000 * 1e-6
+print(f"10 kΩ and 1 µF: tau = {tau * 1000:.0f} ms")
+print(f"reaches 2.0 V (V_IH) after {rc_time_to(2.0, 3.3, 10_000, 1e-6) * 1000:.1f} ms")
+print(f"reaches 63% after {rc_time_to(0.632 * 3.3, 3.3, 10_000, 1e-6) * 1000:.1f} ms")
+```
+
+A button with 10 kΩ and 1 µF therefore takes about 9 ms to read as high: a hardware debounce. The same arithmetic explains why I2C needs **strong enough** pull-up resistors, in [Talking to chips: I2C, SPI and UART](/learn/embedded-systems/i2c-spi-and-uart).
+
 ## Voltage dividers
 
 Two resistors in series split a voltage. This is how you measure a voltage that's too high for the ADC (like a 9 V battery), and how most analog sensors (light, temperature, potentiometers) produce a voltage the microcontroller can read:
@@ -86,6 +154,18 @@ for lux, ldr_ohms in [("dark", 200_000), ("room", 10_000), ("sunlight", 500)]:
 
 A digital input reads a voltage as 0 or 1. For a 3.3 V chip like the RP2040, roughly: below about 0.8 V is **low** (0), above about 2.0 V is **high** (1), and in between is undefined. Datasheets call these $V_{IL}$ and $V_{IH}$.
 
+### Mixing 5 V and 3.3 V parts
+
+Many modules (older sensors, character LCDs, industrial boards) run at 5 V, and the RP2040's pins are **not 5 V tolerant**. The usual fixes:
+
+- **5 V output into a 3.3 V input**: a voltage divider (for example 2.2 kΩ over 3.3 kΩ turns 5 V into 3.0 V), fine for slow, one-way signals like a UART's TX.
+- **Both directions**, such as I2C: a level-shifter board, usually one small MOSFET per line with pull-ups on both sides.
+- **3.3 V output into a 5 V input**: often works directly, since many 5 V parts read 2.0 V or more as high. Check $V_{IH}$ in the 5 V part's datasheet before you rely on it.
+
+### Regulators
+
+The Pico runs from 3.3 V made by its own regulator from the USB or battery voltage. If you power sensors from its 3V3 pin, they share that regulator's current limit (a few hundred milliamps; check the board datasheet). A linear regulator (an LDO) turns the voltage it drops into heat: 12 V down to 3.3 V at 100 mA wastes 0.87 W. A switching regulator (a buck converter) wastes far less, at the cost of electrical noise that can show up in ADC readings.
+
 ## Pull-up and pull-down resistors
 
 A button connected between a pin and ground works when pressed (the pin is pulled to 0 V). But when it's released, the pin isn't connected to anything: it's **floating**, and it reads random values from electrical noise.
@@ -110,13 +190,36 @@ $$
 V = \frac{\text{reading}}{2^{\text{bits}} - 1} \times V_{ref}
 $$
 
-The **resolution** is the smallest change it can detect: 3.3 V / 4095 ≈ 0.8 mV.
+The **resolution** is the smallest step it can report. **Accuracy** is how close a reading is to the truth, and it's always worse. Noise, the reference voltage's own error, and non-linearity all add up: the RP2040 datasheet gives an **effective number of bits** (ENOB) of about 8.7, and its erratum RP2040-E11 describes extra error at four particular codes.
+
+```python
+vref = 3.3
+print(f"one step of a 12-bit ADC: {vref / 4095 * 1000:.2f} mV")
+print(f"one step at 8.7 effective bits: {vref / 2 ** 8.7 * 1000:.1f} mV")
+```
+
+So treat a single reading as good to roughly 8 mV, not 0.8 mV. [Analog in and out](/learn/embedded-systems/analog-adc-and-pwm) shows how filtering, oversampling and calibration win some of that back.
+
+## Reading a schematic
+
+A **schematic** shows how parts connect, not where they sit. A few conventions cover most of what you'll meet:
+
+- Each part has a **reference designator**: R for resistors (R1, R2), C for capacitors, D for diodes and LEDs, Q for transistors and MOSFETs, U for chips, J for connectors, SW for switches.
+- A line is a wire; a dot where lines cross means they connect, no dot means they don't.
+- **Net labels**: two wires with the same name (like `SDA` or `3V3`) are connected even if no line joins them. Ground symbols are all connected to each other.
+- Values sit next to the part (10k, 100n, 3V3). "100n" is 100 nF, "4k7" is 4.7 kΩ: the letter replaces the decimal point.
+
+## Measuring, and not destroying, a board
+
+A **multimeter** answers most "why doesn't it work" questions before any code does. Measure **voltage** across two points with the circuit powered (is there really 3.3 V at the sensor's VCC pin?); measure **resistance** and **continuity** (the beep) with the power **off** (is this wire actually connected? are SDA and SCL shorted?); measure **current** by breaking the circuit and putting the meter in series. [Finding hardware faults](/learn/embedded-systems/finding-hardware-faults) turns this into a method.
+
+Static electricity from your fingers can be thousands of volts. Chips survive most of it, until one doesn't, or is weakened and fails later. Touch something grounded before handling boards, and use an antistatic mat and wrist strap for anything valuable.
 
 ## Reading a datasheet
 
 Every chip and sensor has a datasheet. They're long, but you only need a few things at first:
 
-1. **Absolute maximum ratings**: never exceed these (e.g. supply voltage).
+1. **Absolute maximum ratings**: never exceed these (e.g. supply voltage). They're limits for not breaking, not for working: design to the operating conditions.
 2. **Operating conditions**: supply voltage, logic levels, current draw.
 3. **Pinout**: which pin does what.
 4. **Interface**: the protocol (I2C, SPI, UART), its address and speed.
@@ -234,6 +337,71 @@ def test_percent():
 `reading / (2 ** bits - 1) * vref`. For the battery, convert to volts first, then multiply by `(r1 + r2) / r2`.
 :::
 
+:::exercise emb-rc-delay RC timing
+A pressure switch on a compressor chatters for up to 15 ms when it changes. You'll debounce it in hardware with a resistor and a capacitor, and the pin reads high once the capacitor passes $V_{IH}$.
+
+Write:
+
+- `rc_time_to(v_target, v_supply, r_ohms, c_farads)`: seconds for the capacitor to charge from 0 V to `v_target`, using $t = -RC \ln(1 - V_{target}/V_{supply})$. Raise `ValueError` if `v_target` is not below `v_supply` (it would never get there) or is negative.
+- `capacitor_for_delay(r_ohms, delay_s, v_target, v_supply)`: the capacitance in farads that makes `rc_time_to` equal `delay_s`.
+
+@@starter
+import math
+
+def rc_time_to(v_target, v_supply, r_ohms, c_farads):
+    pass
+
+def capacitor_for_delay(r_ohms, delay_s, v_target, v_supply):
+    pass
+
+@@solution
+import math
+
+def rc_time_to(v_target, v_supply, r_ohms, c_farads):
+    if not 0 <= v_target < v_supply:
+        raise ValueError("the target must be between 0 V and the supply voltage")
+    return -r_ohms * c_farads * math.log(1 - v_target / v_supply)
+
+def capacitor_for_delay(r_ohms, delay_s, v_target, v_supply):
+    return delay_s / (-r_ohms * math.log(1 - v_target / v_supply))
+
+@@tests
+import math
+import pytest
+
+def test_one_tau():
+    """After one time constant the capacitor is at 63.2% of the supply"""
+    t = rc_time_to(3.3 * (1 - math.exp(-1)), 3.3, 10_000, 1e-6)
+    assert abs(t - 0.010) < 1e-9
+
+def test_logic_high():
+    """10 kΩ and 1 µF reach 2.0 V after about 9.3 ms"""
+    assert abs(rc_time_to(2.0, 3.3, 10_000, 1e-6) - 0.009316) < 1e-5
+
+def test_zero():
+    """Reaching 0 V takes no time"""
+    assert rc_time_to(0, 3.3, 10_000, 1e-6) == 0
+
+def test_unreachable():
+    """The capacitor never reaches the supply voltage"""
+    with pytest.raises(ValueError):
+        rc_time_to(3.3, 3.3, 10_000, 1e-6)
+    with pytest.raises(ValueError):
+        rc_time_to(5.0, 3.3, 10_000, 1e-6)
+
+def test_inverse():
+    """capacitor_for_delay gives the capacitor that produces that delay"""
+    c = capacitor_for_delay(10_000, 0.015, 2.0, 3.3)
+    assert abs(rc_time_to(2.0, 3.3, 10_000, c) - 0.015) < 1e-12
+    assert 1.5e-6 < c < 1.7e-6
+
+@@hint
+`math.log` is the natural logarithm. Check the range of `v_target` before taking the log.
+
+@@hint
+Rearrange $t = -RC \ln(1 - V_t/V_s)$ for $C$: divide the delay by $-R \ln(1 - V_t/V_s)$.
+:::
+
 :::quiz emb-electronics-check Quick check
 ? Why does an LED need a series resistor?
 - [ ] To make it brighter
@@ -252,6 +420,18 @@ def test_percent():
 - [x] It floats and reads random values
 - [ ] It always reads 1
 > Use a pull-up or pull-down resistor (internal or external).
+
+? A MOSFET switching a 24 V solenoid valve from a GPIO pin fails after a few weeks. The valve works, and the MOSFET is rated for 60 V. What's the most likely cause?
+- [ ] The GPIO pin's current limit
+- [x] No flyback diode: each switch-off spike exceeds the MOSFET's rating
+- [ ] The solenoid's resistance
+> A coil switched off without a diode produces a spike far above its supply. A diode across the coil, cathode to the positive supply, absorbs it.
+
+? Your ADC reads 1.6500 V to four decimal places. How much should you trust the last two digits?
+- [ ] Fully: the resolution is 0.8 mV
+- [x] Not much: noise, reference error and non-linearity make the effective accuracy several millivolts
+- [ ] Only if you use read_u16
+> Resolution is the step size; accuracy is how close a reading is to the truth.
 
 ? A 12-bit ADC with a 3.3 V reference reads 2048. Roughly what voltage is that?
 - [ ] 2.048 V

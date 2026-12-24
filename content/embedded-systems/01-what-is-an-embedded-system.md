@@ -5,7 +5,7 @@ minutes: 40
 kind: lesson
 ---
 
-An **embedded system** is a computer built into a device to do one job: the controller in a washing machine, a fitness tracker, a car's brake system, a thermostat, a drone's flight controller, a smart doorbell. There are tens of billions of them, far more than laptops and phones combined.
+An **embedded system** is a computer built into a device to do one job: the controller in a washing machine, a fitness tracker, a car's brake system, a thermostat, a drone's flight controller, an insulin pump, a factory's conveyor drive. There are tens of billions of them, far more than laptops and phones combined.
 
 Most are built around a **microcontroller** (MCU): a whole computer on one chip, with a processor, memory and peripherals for talking to the outside world, often costing less than a dollar.
 
@@ -17,13 +17,39 @@ Most are built around a **microcontroller** (MCU): a whole computer on one chip,
 | RAM | 16 GB | 4–16 GB | **264 KB** |
 | Storage | 1 TB SSD | SD card | **2 MB** of flash |
 | Operating system | Windows, macOS, Linux | Linux | **none** (your program is the only thing running) |
-| Power | 30–100 W | 5–12 W | **~0.1 W**, microwatts asleep |
+| Power | 30–100 W | 5–12 W | **~0.1 W** running, about **4–7 mW** asleep |
 | Boots in | 10–30 s | 10–20 s | **milliseconds** |
 | Price | $1000 | $60–120 | **$4** |
+
+The sleep figure comes from the Pico datasheet: about 0.8 mA in DORMANT mode and 1.3 mA in SLEEP, measured from a 5 V supply. Battery devices that last for years, such as a smart water meter or a vaccine-fridge logger, sleep at a few **microamps**. They get there with a chip designed for it (many low-power microcontrollers sleep below 5 µA) or by switching the whole board's power off between readings. The difference is dramatic:
+
+```python
+def battery_days(capacity_mah, active_ma, active_ms, sleep_ma, period_ms):
+    average_ma = (active_ma * active_ms + sleep_ma * (period_ms - active_ms)) / period_ms
+    return capacity_mah / average_ma / 24, average_ma
+
+# A cold-chain logger on 2 AA cells (about 2000 mAh): measure for 50 ms at 25 mA, once a minute
+for name, sleep_ma in [("Pico board, SLEEP", 1.3), ("low-power MCU, deep sleep", 0.002)]:
+    days, avg = battery_days(2000, 25, 50, sleep_ma, 60_000)
+    print(f"{name:<27} average {avg:.3f} mA  ->  {days:,.0f} days")
+```
+
+About two months against about ten years (in practice the cells' own self-discharge and the sensor's current would cut the second figure). Choosing the chip is a power decision as much as a features one. [Reliable firmware](/learn/embedded-systems/reliable-firmware) works through power budgets properly.
 
 The Pico has about 60,000 times less RAM than your laptop. That's the defining constraint of embedded work: everything must fit, and timing must be predictable. It's also why Rust (no garbage collector, no runtime) and MicroPython (a Python built to fit in 256 KB) are the two languages of this phase.
 
 Embedded systems also often have **real-time** requirements: an airbag controller that answers in 50 ms instead of 5 ms is broken, even though it computed the right answer.
+
+Where the work is, and what each field cares about most:
+
+| Field | Typical devices | What dominates the job |
+| --- | --- | --- |
+| Automotive | engine and brake controllers, battery management, body electronics | CAN bus, functional safety (ISO 26262), years of validation |
+| Medical | infusion pumps, patient monitors, insulin pumps, hearing aids | traceable requirements and software safety classes (IEC 62304), low power |
+| Industrial | motor drives, PLC I/O modules, sensors on Modbus or 4–20 mA loops | robustness against noise, uptime measured in years, functional safety (IEC 61508) |
+| Consumer and IoT | thermostats, wearables, smart meters | cost per unit, battery life, wireless, firmware updates |
+
+The fundamentals in this phase are the same in all four; the later lessons on buses, control, reliability and updates show where they differ.
 
 ## What's inside a microcontroller
 
@@ -44,11 +70,13 @@ Embedded systems also often have **real-time** requirements: an airbag controlle
 - **UART, I2C, SPI**: serial protocols for talking to GPS modules, sensors, displays and other chips.
 - **Timers** and the **watchdog**: precise timing, and an automatic reset if the program hangs.
 
-You'll use every one of these in this phase.
+You'll use most of these in this phase. DMA (direct memory access, which copies data between peripherals and memory without the CPU) and PIO come up in [Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma).
 
 ## Memory-mapped I/O
 
-How does code switch on an LED? There's no special "LED instruction". Each peripheral has **registers**: memory addresses that, instead of storing data, control hardware. On the RP2040, writing a value with bit 25 set to the address `0xd000_0014` turns GPIO 25 (the Pico's LED) on.
+How does code switch on an LED? There's no special "LED instruction". Each peripheral has **registers**: memory addresses that, instead of storing data, control hardware. On the RP2040, the register `GPIO_OUT_SET` is at address `0xd000_0014`: writing a value with bit 25 set to it turns GPIO 25 (the Pico's LED) on, and leaves every other pin alone.
+
+Register addresses belong to a **chip**, not to a family. On the RP2350 (the chip on the Pico 2), `0xd000_0014` is a different register (`GPIO_HI_OUT`), and `GPIO_OUT_SET` moved to `0xd000_0018`. Code that writes raw addresses must be checked against the datasheet of the exact chip, which is one reason the libraries below exist.
 
 ```text
 0x0000_0000  ROM (bootloader)
@@ -89,7 +117,7 @@ from machine import Pin
 import time
 import pico_sim
 
-led = Pin(25, Pin.OUT)       # the Pico's on-board LED is GPIO 25
+led = Pin("LED", Pin.OUT)    # the on-board LED; the simulator is a Pico, where that's GPIO 25
 for _ in range(6):
     led.toggle()
     time.sleep_ms(200)
@@ -99,6 +127,8 @@ print(pico_sim.history(25))                 # (time in ms, level) for every chan
 ```
 
 Time in the simulator is **virtual**: `sleep_ms(200)` returns instantly but moves the simulated clock forward 200 ms. The code itself is real MicroPython: it runs unchanged on a real Pico (just leave out the `pico_sim` lines).
+
+`Pin("LED")` matters on real boards. On the Pico and Pico 2, the LED is wired to GPIO 25. On the **Pico W and Pico 2 W** it's wired to the wireless chip instead, so `Pin(25)` does nothing visible there, while `Pin("LED")` works on all four. The exercises below say GPIO 25 because the simulator models a plain Pico.
 
 :::tip Want to see it on real hardware?
 [Wokwi](https://wokwi.com/) simulates a Pico with real circuits (LEDs, buttons, sensors, displays) in your browser, in MicroPython or Rust. When you're ready for a physical board, see the shopping list below.
@@ -110,7 +140,7 @@ Everything for Phases 13 and 14 costs about $25–40:
 
 | Part | Why |
 | --- | --- |
-| Raspberry Pi **Pico 2 W** (or Pico W / Pico) with headers | The microcontroller. The "W" has Wi-Fi and Bluetooth. |
+| Raspberry Pi **Pico W** (or Pico) with headers | The microcontroller the lessons are written for (RP2040). The "W" has Wi-Fi and Bluetooth. |
 | USB cable (micro-USB) | Power and programming |
 | Half-size breadboard and jumper wires | Build circuits without soldering |
 | LEDs, 330 Ω and 10 kΩ resistors | Outputs, current limiting, pull-ups |
@@ -118,6 +148,21 @@ Everything for Phases 13 and 14 costs about $25–40:
 | Potentiometer (10 kΩ) and a photoresistor | Analog inputs |
 | MPU-6050 accelerometer module | I2C sensor; used for the gesture project in Phase 14 |
 | Optional: Raspberry Pi Debug Probe (~$12) | Flash and debug Rust firmware with probe-rs |
+| Optional: a multimeter and a cheap logic analyser | Find wiring and bus faults ([Finding hardware faults](/learn/embedded-systems/finding-hardware-faults)) |
+
+The newer **Pico 2** and **Pico 2 W** (RP2350) are fine too, and all the MicroPython in this phase runs on them. The differences show up when you go below MicroPython:
+
+| | Pico, Pico W (RP2040) | Pico 2, Pico 2 W (RP2350) |
+| --- | --- | --- |
+| CPU | 2× Cortex-M0+ at 133 MHz | 2× Cortex-M33 (or RISC-V) at 150 MHz |
+| SRAM | 264 KB | 520 KB |
+| `GPIO_OUT_SET` register | `0xd000_0014` | `0xd000_0018` |
+| Rust target | `thumbv6m-none-eabi` | `thumbv8m.main-none-eabihf` |
+| Rust HAL crate | `rp2040-hal` | `rp235x-hal` |
+| Atomic compare-and-swap | no (Cortex-M0+) | yes |
+| On-board LED | GPIO 25 (Pico); wireless chip (Pico W) | GPIO 25 (Pico 2); wireless chip (Pico 2 W) |
+
+The Rust lessons use the RP2040's values; with a Pico 2, change the target, the HAL crate, the `memory.x` file and probe-rs's `--chip` setting, as that HAL's examples show.
 
 ## Practice
 
@@ -222,6 +267,12 @@ A `for _ in range(3):` loop with `led.on()`, `time.sleep_ms(200)`, `led.off()`, 
 - [x] By reading and writing registers at fixed memory addresses
 - [ ] Through files
 > This is memory-mapped I/O.
+
+? A battery logger must last two years, and the board you prototyped on draws 1.3 mA asleep. What's the right conclusion?
+- [ ] Sleep current doesn't matter, only the active current does
+- [x] Compute the average current first: at that sleep current the battery is flat in months, so the design needs a low-power chip or switched-off power
+- [ ] Use a bigger battery; the chip is fine
+> 1.3 mA alone empties 2000 mAh in about 64 days. A few microamps of sleep current is what makes years possible.
 
 ? What does "real-time" mean for an embedded system?
 - [ ] It's very fast

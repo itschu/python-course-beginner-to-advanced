@@ -1,7 +1,7 @@
 ---
 title: Timers, interrupts and state machines
-summary: React to events instantly with pin interrupts, run code on a schedule with hardware timers, and do several things at once with non-blocking state machines.
-minutes: 55
+summary: React to events with pin interrupts, hard and soft handlers, latency, jitter and priorities, share data with an interrupt safely, run code on a schedule without drift, and do several things at once with non-blocking state machines.
+minutes: 75
 kind: lesson
 ---
 
@@ -41,7 +41,7 @@ An ISR interrupts your program at an unpredictable moment, so it must be **short
 - **Do as little as possible**: set a flag, increment a counter, record a timestamp. Do the real work in the main loop.
 - **Don't allocate memory** (no new lists, strings or floats) in a "hard" interrupt; on many ports this raises an error. Use `micropython.schedule(fn, arg)` to run longer code soon after, outside the interrupt.
 - **Don't sleep or wait** inside a handler.
-- **Share data carefully**. The main loop might be halfway through reading a variable when the ISR changes it. Single integers are fine; for anything bigger, briefly disable interrupts (`state = machine.disable_irq()` ... `machine.enable_irq(state)`).
+- **Share data carefully**. The main loop might be halfway through using a variable when the ISR changes it. The next section shows what goes wrong and the fix.
 
 The pattern looks like this:
 
@@ -70,6 +70,97 @@ for _ in range(100):                   # main loop: while True on a real board
         print(f"handled press from {pressed_at} ms at {time.ticks_ms()} ms")
     time.sleep_ms(10)
 ```
+
+## Sharing data with an interrupt
+
+A bottling line counts bottles with a light barrier: each bottle makes a falling edge, the handler adds one to a counter, and once a second the main loop reports the count over a serial line to the line's controller and starts again from zero. Here's the obvious code:
+
+```python
+from machine import Pin, UART
+import machine
+import time
+import pico_sim
+
+count = 0
+
+def on_item(pin):
+    global count
+    count += 1
+
+sensor = Pin(3, Pin.IN, Pin.PULL_UP)        # a light barrier on a bottling line
+sensor.irq(trigger=Pin.IRQ_FALLING, handler=on_item)
+uart = UART(0, baudrate=9600)
+
+for i in range(800):                          # a bottle every 12 ms for 9.6 s
+    pico_sim.press(3, at_ms=5 + i * 12, hold_ms=4)
+
+reported = 0
+for second in range(10):
+    time.sleep_ms(1000)
+    n = count
+    uart.write(f"bottles,{n}\n")              # about 13 ms at 9600 baud; bottles keep coming
+    count = 0                                 # BUG: bottles counted during the write are lost
+    reported += n
+print("bottles: 800, reported:", reported)
+```
+
+Nine bottles vanished. Each time, a bottle passed **between** `n = count` and `count = 0`: the handler added it to `count`, and the reset threw it away. Writing the report in between made the window 13 ms wide, so it happened often enough to see in ten seconds. Move the write after the reset and the window shrinks to a few instructions, so the bug happens once a week instead, which is worse: nobody will ever reproduce it.
+
+The fix is a **critical section**: switch interrupts off, do the read-and-reset, and switch them back on, so the pair can't be split. Keep it to those two lines; do the slow work outside:
+
+```python
+from machine import Pin, UART
+import machine
+import time
+import pico_sim
+
+count = 0
+
+def on_item(pin):
+    global count
+    count += 1
+
+sensor = Pin(3, Pin.IN, Pin.PULL_UP)
+sensor.irq(trigger=Pin.IRQ_FALLING, handler=on_item)
+uart = UART(0, baudrate=9600)
+
+for i in range(800):
+    pico_sim.press(3, at_ms=5 + i * 12, hold_ms=4)
+
+reported = 0
+for second in range(10):
+    time.sleep_ms(1000)
+    state = machine.disable_irq()             # critical section: as short as possible
+    n = count
+    count = 0
+    machine.enable_irq(state)
+    uart.write(f"bottles,{n}\n")              # the slow part happens outside it
+    reported += n
+print("bottles: 800, reported:", reported)
+```
+
+Interrupts that arrive while they're disabled aren't lost: the hardware **latches** the request, and the handler runs as soon as they're enabled again. But only once per source, however many edges arrived, so a critical section that lasts longer than the gap between events loses events. That's why critical sections must be short. (The simulator behaves the same way.) Single reads and writes of a small integer are safe on their own; a read-modify-write such as `count += 1` in the main loop, or a read followed by a reset, is not.
+
+The same race exists in every language. [Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma) shows Rust's tools for it: critical sections, atomics and lock-free queues.
+
+## Hard and soft interrupts in MicroPython
+
+MicroPython's `Pin.irq()` takes a `hard` argument:
+
+- **`hard=False`** (the default on most ports): the hardware interrupt only **schedules** your handler, which runs a little later, between two bytecodes of the main program. It may allocate memory and do moderate work, but the delay before it runs varies: if the garbage collector is running, it waits for it.
+- **`hard=True`**: the handler runs inside the interrupt itself. The delay is short and consistent, but it **must not allocate** (no new floats, lists, strings or bound methods), and an exception inside it is hard to report. Call `micropython.alloc_emergency_exception_buf(100)` at the start of your program so a crash in a hard handler can at least print its traceback.
+
+A hard handler that needs to do more work hands it over with `micropython.schedule(fn, arg)`, which queues `fn` to run soon afterwards as a soft callback.
+
+## Latency, jitter and priorities
+
+Three words describe how well a system responds to events:
+
+- **Latency**: the time from the event to the handler starting. A Cortex-M0+ like the RP2040's takes about 15 clock cycles to enter an interrupt handler in C or Rust, around a tenth of a microsecond at 125 MHz. A MicroPython soft handler takes far longer: tens of microseconds normally, and milliseconds if it waits for garbage collection.
+- **Jitter**: how much that latency varies. A motor controller that samples current 20,000 times a second can tolerate a delay, but not a delay that wanders, because its maths assumes equal spacing.
+- **Priority**: when two interrupts are pending, the higher priority runs first, and it can **pre-empt** (interrupt) a lower-priority handler that's already running. The Cortex-M0+ has 4 priority levels; bigger cores have more. Give the most time-critical source (a motor's overcurrent trip, a fast ADC) the highest priority, and keep every handler short so it doesn't add latency to the others.
+
+Your **critical sections** add latency too: while interrupts are off, nothing else gets in. A 13 ms critical section on the bottling line would delay every other interrupt by up to 13 ms. [RTOS concepts](/learn/embedded-systems/rtos-concepts) takes priorities further.
 
 ## Hardware timers
 
@@ -168,6 +259,34 @@ for _ in range(10_000):                      # 10 seconds of 1 ms ticks
 for pin in (15, 16, 17):
     print(pico_sim.waveform(pin, step_ms=500))
 ```
+
+### Keeping a fixed rate without drift
+
+The heartbeat above sets `last_red = now`. If the loop notices that 200 ms have passed a few milliseconds late, the next blink is scheduled from that late moment, and the error accumulates. For blinking it doesn't matter. For a data logger, a control loop or anything that's compared against a clock, it does:
+
+```python
+import time
+
+PERIOD = 100           # sample a flow meter every 100 ms: 600 samples a minute
+
+def run(fixed_schedule, duration_ms=60_000):
+    times = []
+    start = last = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < duration_ms:
+        now = time.ticks_ms()
+        if time.ticks_diff(now, last) >= PERIOD:
+            times.append(time.ticks_diff(now, start))
+            last = time.ticks_add(last, PERIOD) if fixed_schedule else now
+        time.sleep_ms(7)   # the rest of the loop: a display refresh that takes 7 ms
+    return times
+
+for fixed in (False, True):
+    times = run(fixed)
+    label = "last = ticks_add(last, PERIOD)" if fixed else "last = now"
+    print(f"{label:<32} {len(times)} samples in a minute; sample 500 at {times[499]} ms (ideal 50000)")
+```
+
+With `last = now`, the loop lost 30 samples in a minute and sample 500 was 2.65 seconds late. Advancing the schedule by exactly one period, `last = time.ticks_add(last, PERIOD)`, keeps the **average** rate exact: each sample is still a few milliseconds late (that's jitter), but the lateness doesn't add up (that would be drift). For timing that must be exact, use a hardware `Timer`, which runs from the chip's clock regardless of what the main loop is doing.
 
 This loop never blocks, so you could add a pedestrian button (an interrupt that sets a flag) and the state machine would react on its next pass. You'll see the same pattern in Rust with `enum` states and `match`.
 
@@ -303,12 +422,75 @@ def test_no_long_sleeps():
 Keep `last_blink` (when the LED last toggled) and `last_button` (the previous reading). Each pass: check whether 500 ms have passed since `last_blink`, check for a falling edge on the button, then `time.sleep_ms(1)`.
 :::
 
+:::exercise emb-fixed-rate Sample without drift
+A vibration logger on a pump must call `read_sensor()` every **40 ms** for **2000 ms** of simulated time. Each pass of the loop also refreshes a display, which the starter imitates with `time.sleep_ms(9)`: keep that line in every pass.
+
+Write the loop so the samples don't drift: sample *n* (counting from 1) must happen no later than `n × 40 + 9` ms after `start`.
+
+@@starter
+import time
+
+samples = []
+start = time.ticks_ms()
+
+def read_sensor():
+    samples.append(time.ticks_diff(time.ticks_ms(), start))
+
+# your loop here: call read_sensor() every 40 ms for 2000 ms,
+# with time.sleep_ms(9) in every pass
+
+@@solution
+import time
+
+samples = []
+start = time.ticks_ms()
+
+def read_sensor():
+    samples.append(time.ticks_diff(time.ticks_ms(), start))
+
+last = start
+while time.ticks_diff(time.ticks_ms(), start) < 2000:
+    if time.ticks_diff(time.ticks_ms(), last) >= 40:
+        read_sensor()
+        last = time.ticks_add(last, 40)
+    time.sleep_ms(9)
+
+@@tests
+def test_count():
+    """About 50 samples in 2 seconds"""
+    assert 49 <= len(samples) <= 50, f"{len(samples)} samples"
+
+def test_no_drift():
+    """Sample n happens between n x 40 and n x 40 + 9 ms"""
+    late = [(n, t) for n, t in enumerate(samples, start=1) if not n * 40 <= t <= n * 40 + 9]
+    assert not late, f"(sample, time) pairs off schedule: {late[:5]}"
+
+def test_kept_the_display():
+    """Every pass still refreshes the display"""
+    assert "sleep_ms(9)" in source
+
+@@hint
+Remember when the next sample is due, not when the last one happened: after each sample, `last = time.ticks_add(last, 40)`.
+:::
+
 :::quiz emb-interrupts-check Quick check
 ? What should an interrupt handler do?
 - [ ] All the processing for the event
 - [x] The minimum: record the event (a flag, a count, a timestamp) and return
 - [ ] Sleep until the event finishes
 > Heavy work belongs in the main loop or in a scheduled callback.
+
+? A handler adds to `count`; the main loop does `n = count` then `count = 0`. What can go wrong?
+- [ ] Nothing: each line is a single operation
+- [x] An event between the two lines is counted and then wiped out by the reset
+- [ ] The handler can't see the global variable
+> Do the read and the reset inside a short critical section (`disable_irq` ... `enable_irq`), and the slow work outside it.
+
+? You disable interrupts for 50 ms while writing a log line, and a sensor pulses every 5 ms. What happens to its interrupts?
+- [ ] They're all handled late, in order
+- [x] The handler runs once when interrupts come back on; the other pulses are lost
+- [ ] The chip resets
+> A pending interrupt is one latched flag per source. Keep critical sections far shorter than the gap between events.
 
 ? Why can't you blink two LEDs at different rates with `sleep_ms`?
 - [x] Sleeping blocks everything else, so only one timing can be followed at once

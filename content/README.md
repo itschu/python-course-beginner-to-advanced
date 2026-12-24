@@ -121,6 +121,12 @@ interrupts on the way. The board is reset before every run. Useful `pico_sim` ca
 | `uart_feed(id, text)`, `uart_output(id)` | data arriving on / written to a UART |
 | `history(pin)`, `level(pin)`, `waveform(pin, step_ms)` | what a pin did |
 | `pwm_duty(pin)`, `now_ms()`, `i2c_device(addr)` | inspect PWM, the clock and simulated devices |
+| `bus_trace(address=None, clear=False)` | every I2C event as `BusEvent(t_us, kind, byte, ack)`; kind is `start`, `restart`, `stop`, `byte`, `timeout` or `arb_lost` |
+| `bus_trace_text(events=None)` | a trace as text, one event per line, with address bytes decoded |
+| `i2c_fault(addr, mode, at_ms=0, until_ms=None, rate=1.0, clocks=3)` | inject a fault: `nack` (ENODEV), `timeout` (SCL held; ETIMEDOUT after the `timeout=` µs), `stuck` (SDA held low: every transfer raises EIO and `scan()` is empty until SCL is clocked `clocks` times by hand) or `corrupt` (a bit flips in bytes read). `rate` is the chance per transfer (per byte for `corrupt`); `clear_i2c_faults()` removes them |
+| `set_i2c_wiring(pullup_ohms=4700, capacitance_pf=50)` | pull-ups (`None`: only the RP2040's internal ~60 kΩ) and bus capacitance. Rise time 0.8473·R·C over the limit for the speed (1000 ns at 100 kHz, 300 ns at 400 kHz) loses bits; over 3× the limit, EIO |
+| `set_plant(adc_pin, pwm_pin, update, output, state, dt_ms=10, noise=0)` | a physical system: every `dt_ms`, `state = update(state, duty, dt_s, t_s)` with duty 0.0-1.0 from the PWM pin; the ADC reads `output(state)` volts. `plant_state(adc_pin)` and `plant_history(adc_pin)` inspect it |
+| `machine.disable_irq()`, `machine.enable_irq(state)` | (MicroPython, simulated faithfully) hold pin and timer callbacks back; on enable, each one that came due runs once, as latched hardware requests do |
 
 ### Exercises
 
