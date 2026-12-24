@@ -12,28 +12,32 @@ A **struct** groups related values into one named type. It's Rust's equivalent o
 from dataclasses import dataclass
 
 @dataclass
-class Bet:
-    selection: str
-    odds: float
-    stake: float
+class LineItem:
+    product: str
+    unit_price_pence: int
+    quantity: int
 ```
 
 ```rust
-struct Bet {
-    selection: String,
-    odds: f64,
-    stake: f64,
+struct LineItem {
+    product: String,
+    unit_price_pence: u64,
+    quantity: u32,
 }
 
 fn main() {
-    let bet = Bet {
-        selection: String::from("Arsenal"),
-        odds: 2.5,
-        stake: 10.0,
+    let item = LineItem {
+        product: String::from("USB-C cable"),
+        unit_price_pence: 899,
+        quantity: 3,
     };
-    println!("{} @ {} for {}", bet.selection, bet.odds, bet.stake);
+    println!("{} × {} at {}p", item.quantity, item.product, item.unit_price_pence);
 }
 ```
+
+:::tip Money is a whole number of pence
+Notice `unit_price_pence: u64`, not `price: f64`. Floats can't represent most decimal amounts exactly (`0.1 + 0.2` is `0.30000000000000004`), and those tiny errors add up across millions of transactions. Payment systems store money as an integer count of the smallest unit (pence, cents) and only format it as pounds for display. You did the same in Phase 2.
+:::
 
 Fields are accessed with a dot, like Python. Every field must be given a value: there are no defaults unless you write them.
 
@@ -60,14 +64,14 @@ fn main() {
 To change a field, the whole variable must be `mut`:
 
 ```rust
-struct Bankroll {
-    balance: f64,
+struct Account {
+    balance_pence: i64,
 }
 
 fn main() {
-    let mut bank = Bankroll { balance: 100.0 };
-    bank.balance -= 10.0;
-    println!("{}", bank.balance);
+    let mut account = Account { balance_pence: 10_000 };
+    account.balance_pence -= 2_499;
+    println!("{}", account.balance_pence);
 }
 ```
 
@@ -83,36 +87,37 @@ Methods go in a separate `impl` block. The first parameter says how the method u
 | none | An **associated function**, called on the type | `@staticmethod` / `@classmethod` |
 
 ```rust
-struct Bet {
-    selection: String,
-    odds: f64,
-    stake: f64,
+struct LineItem {
+    product: String,
+    unit_price_pence: u64,
+    quantity: u32,
 }
 
-impl Bet {
-    // An associated function: called as Bet::new(...). Like a constructor.
-    fn new(selection: &str, odds: f64, stake: f64) -> Bet {
-        Bet { selection: selection.to_string(), odds, stake }
+impl LineItem {
+    // An associated function: called as LineItem::new(...). Like a constructor.
+    fn new(product: &str, unit_price_pence: u64, quantity: u32) -> LineItem {
+        LineItem { product: product.to_string(), unit_price_pence, quantity }
     }
 
-    fn potential_return(&self) -> f64 {
-        self.odds * self.stake
+    fn total_pence(&self) -> u64 {
+        self.unit_price_pence * self.quantity as u64
     }
 
-    fn profit_if_won(&self) -> f64 {
-        self.potential_return() - self.stake
+    fn describe(&self) -> String {
+        let total = self.total_pence();
+        format!("{} × {}: £{}.{:02}", self.quantity, self.product, total / 100, total % 100)
     }
 
-    fn double_stake(&mut self) {
-        self.stake *= 2.0;
+    fn add_one(&mut self) {
+        self.quantity += 1;
     }
 }
 
 fn main() {
-    let mut bet = Bet::new("Arsenal", 2.5, 10.0);
-    println!("{}: returns {}", bet.selection, bet.potential_return());
-    bet.double_stake();
-    println!("after doubling: profit {}", bet.profit_if_won());
+    let mut item = LineItem::new("USB-C cable", 899, 3);
+    println!("{}", item.describe());
+    item.add_one();
+    println!("after adding one: {}", item.describe());
 }
 ```
 
@@ -187,195 +192,218 @@ This "newtype" pattern costs nothing at run time and prevents real bugs. NASA lo
 
 ## Practice
 
-:::exercise rust-struct-bet A Bet struct
-Complete the `Bet` methods:
+:::exercise rust-struct-line-item An invoice line with VAT
+Complete the `LineItem` methods. Money is in whole pence.
 
-- `Bet::new(odds: f64, stake: f64) -> Bet`
-- `payout(&self, won: bool) -> f64`: `odds * stake` if won, otherwise `0.0`
-- `profit(&self, won: bool) -> f64`: payout minus stake
+- `LineItem::new(unit_pence: u64, quantity: u32) -> LineItem`
+- `net(&self) -> u64`: unit price × quantity
+- `with_vat(&self, vat_percent: u64) -> u64`: the net amount plus VAT, rounded to the **nearest** penny (half a penny rounds up). For example, 20% VAT on 1,299p is 259.8p, so the total is 1,559p.
+
+To round to the nearest penny using only whole numbers, add half the divisor before dividing: `(net * (100 + vat_percent) + 50) / 100`.
 
 @@starter
 #[derive(Debug, Clone, PartialEq)]
-struct Bet {
-    odds: f64,
-    stake: f64,
+struct LineItem {
+    unit_pence: u64,
+    quantity: u32,
 }
 
-impl Bet {
-    fn new(odds: f64, stake: f64) -> Bet {
+impl LineItem {
+    fn new(unit_pence: u64, quantity: u32) -> LineItem {
         todo!()
     }
 
-    fn payout(&self, won: bool) -> f64 {
+    fn net(&self) -> u64 {
         todo!()
     }
 
-    fn profit(&self, won: bool) -> f64 {
+    fn with_vat(&self, vat_percent: u64) -> u64 {
         todo!()
     }
 }
 
 @@solution
 #[derive(Debug, Clone, PartialEq)]
-struct Bet {
-    odds: f64,
-    stake: f64,
+struct LineItem {
+    unit_pence: u64,
+    quantity: u32,
 }
 
-impl Bet {
-    fn new(odds: f64, stake: f64) -> Bet {
-        Bet { odds, stake }
+impl LineItem {
+    fn new(unit_pence: u64, quantity: u32) -> LineItem {
+        LineItem { unit_pence, quantity }
     }
 
-    fn payout(&self, won: bool) -> f64 {
-        if won { self.odds * self.stake } else { 0.0 }
+    fn net(&self) -> u64 {
+        self.unit_pence * self.quantity as u64
     }
 
-    fn profit(&self, won: bool) -> f64 {
-        self.payout(won) - self.stake
+    fn with_vat(&self, vat_percent: u64) -> u64 {
+        (self.net() * (100 + vat_percent) + 50) / 100
     }
 }
 
 @@tests
-/// new stores the odds and stake
+/// new stores the price and quantity
 #[test]
 fn constructs() {
-    assert_eq!(Bet::new(2.5, 10.0), Bet { odds: 2.5, stake: 10.0 });
+    assert_eq!(LineItem::new(899, 3), LineItem { unit_pence: 899, quantity: 3 });
 }
 
-/// A winning bet pays odds × stake
+/// net is price × quantity
 #[test]
-fn payout_won() {
-    assert_eq!(Bet::new(2.5, 10.0).payout(true), 25.0);
+fn net() {
+    assert_eq!(LineItem::new(899, 3).net(), 2697);
+    assert_eq!(LineItem::new(899, 0).net(), 0);
 }
 
-/// A losing bet pays nothing
+/// 20% VAT on 1,299p rounds 1,558.8 up to 1,559
 #[test]
-fn payout_lost() {
-    assert_eq!(Bet::new(2.5, 10.0).payout(false), 0.0);
+fn vat_rounds_up() {
+    assert_eq!(LineItem::new(1299, 1).with_vat(20), 1559);
 }
 
-/// Profit is payout minus stake
+/// 20% VAT on 101p rounds 121.2 down to 121
 #[test]
-fn profit() {
-    let bet = Bet::new(3.0, 5.0);
-    assert_eq!(bet.profit(true), 10.0);
-    assert_eq!(bet.profit(false), -5.0);
+fn vat_rounds_down() {
+    assert_eq!(LineItem::new(101, 1).with_vat(20), 121);
+}
+
+/// Exactly half a penny rounds up: 5% of 10p is 0.5p
+#[test]
+fn half_penny() {
+    assert_eq!(LineItem::new(10, 1).with_vat(5), 11);
+}
+
+/// Zero-rated goods have no VAT
+#[test]
+fn zero_rated() {
+    assert_eq!(LineItem::new(250, 4).with_vat(0), 1000);
 }
 
 @@hint
-`Bet { odds, stake }` uses the field init shorthand. Inside methods, read fields with `self.odds`.
+`LineItem { unit_pence, quantity }` uses the field init shorthand. In `net`, convert the quantity: `self.quantity as u64`.
+
+@@hint
+`with_vat` can call `self.net()`. Then `(net * (100 + vat_percent) + 50) / 100`: integer division throws away the remainder, so adding 50 first turns "round down" into "round to nearest".
 :::
 
-:::exercise rust-struct-bankroll A bankroll that records bets
-Implement a `Bankroll` with:
+:::exercise rust-struct-account A bank account with history
+Implement an `Account` that records every balance it has had. Amounts are in pence and can be negative (an overdraft).
 
-- `Bankroll::new(start: f64)`: balance `start`, no history
-- `settle(&mut self, profit: f64)`: adds `profit` to the balance and pushes the new balance onto `history`
-- `peak(&self) -> f64`: the highest balance ever seen, including the starting balance
-- `drawdown(&self) -> f64`: how far the current balance is below the peak
+- `Account::new(opening: i64)`: balance `opening`, empty history
+- `post(&mut self, amount: i64)`: adds `amount` (negative for a payment out) to the balance, and pushes the new balance onto `history`
+- `lowest(&self) -> i64`: the lowest balance ever seen, including the opening balance
+- `days_overdrawn(&self) -> usize`: how many entries in `history` are below zero
 
 @@starter
-struct Bankroll {
-    start: f64,
-    balance: f64,
-    history: Vec<f64>,
+struct Account {
+    opening: i64,
+    balance: i64,
+    history: Vec<i64>,
 }
 
-impl Bankroll {
-    fn new(start: f64) -> Bankroll {
+impl Account {
+    fn new(opening: i64) -> Account {
         todo!()
     }
 
-    fn settle(&mut self, profit: f64) {
+    fn post(&mut self, amount: i64) {
         todo!()
     }
 
-    fn peak(&self) -> f64 {
+    fn lowest(&self) -> i64 {
         todo!()
     }
 
-    fn drawdown(&self) -> f64 {
+    fn days_overdrawn(&self) -> usize {
         todo!()
     }
 }
 
 @@solution
-struct Bankroll {
-    start: f64,
-    balance: f64,
-    history: Vec<f64>,
+struct Account {
+    opening: i64,
+    balance: i64,
+    history: Vec<i64>,
 }
 
-impl Bankroll {
-    fn new(start: f64) -> Bankroll {
-        Bankroll { start, balance: start, history: Vec::new() }
+impl Account {
+    fn new(opening: i64) -> Account {
+        Account { opening, balance: opening, history: Vec::new() }
     }
 
-    fn settle(&mut self, profit: f64) {
-        self.balance += profit;
+    fn post(&mut self, amount: i64) {
+        self.balance += amount;
         self.history.push(self.balance);
     }
 
-    fn peak(&self) -> f64 {
-        let mut best = self.start;
+    fn lowest(&self) -> i64 {
+        let mut low = self.opening;
         for &b in &self.history {
-            if b > best {
-                best = b;
+            if b < low {
+                low = b;
             }
         }
-        best
+        low
     }
 
-    fn drawdown(&self) -> f64 {
-        self.peak() - self.balance
+    fn days_overdrawn(&self) -> usize {
+        let mut days = 0;
+        for &b in &self.history {
+            if b < 0 {
+                days += 1;
+            }
+        }
+        days
     }
 }
 
 @@tests
-/// Starts with the given balance and empty history
+/// Starts with the opening balance and empty history
 #[test]
 fn starts() {
-    let b = Bankroll::new(100.0);
-    assert_eq!(b.balance, 100.0);
-    assert!(b.history.is_empty());
+    let a = Account::new(5_000);
+    assert_eq!(a.balance, 5_000);
+    assert!(a.history.is_empty());
 }
 
-/// settle updates the balance and history
+/// post updates the balance and history
 #[test]
-fn settles() {
-    let mut b = Bankroll::new(100.0);
-    b.settle(15.0);
-    b.settle(-5.0);
-    assert_eq!(b.balance, 110.0);
-    assert_eq!(b.history, vec![115.0, 110.0]);
+fn posts() {
+    let mut a = Account::new(5_000);
+    a.post(1_500);
+    a.post(-2_000);
+    assert_eq!(a.balance, 4_500);
+    assert_eq!(a.history, vec![6_500, 4_500]);
 }
 
-/// peak and drawdown
+/// The lowest balance and overdrawn days
 #[test]
-fn drawdown() {
-    let mut b = Bankroll::new(100.0);
-    for p in [20.0, -30.0, 5.0] {
-        b.settle(p);
+fn overdraft() {
+    let mut a = Account::new(1_000);
+    for amount in [-1_500, -200, 3_000, -4_000] {
+        a.post(amount);
     }
-    assert_eq!(b.peak(), 120.0);
-    assert_eq!(b.drawdown(), 25.0);
+    assert_eq!(a.history, vec![-500, -700, 2_300, -1_700]);
+    assert_eq!(a.lowest(), -1_700);
+    assert_eq!(a.days_overdrawn(), 3);
 }
 
-/// The starting balance counts as a peak
+/// The opening balance counts as a low point
 #[test]
-fn losing_from_start() {
-    let mut b = Bankroll::new(100.0);
-    b.settle(-10.0);
-    assert_eq!(b.peak(), 100.0);
-    assert_eq!(b.drawdown(), 10.0);
+fn opening_is_lowest() {
+    let mut a = Account::new(-300);
+    a.post(500);
+    assert_eq!(a.lowest(), -300);
+    assert_eq!(a.days_overdrawn(), 0);
 }
 
 @@hint
-`settle` needs `&mut self` because it changes the struct: `self.balance += profit; self.history.push(self.balance);`.
+`post` needs `&mut self` because it changes the struct: `self.balance += amount; self.history.push(self.balance);`.
 
 @@hint
-For `peak`, start with `self.start` and loop over `&self.history` keeping the maximum.
+For `lowest`, start with `self.opening` and loop over `&self.history` keeping the minimum. `days_overdrawn` is the same kind of loop with a counter.
 :::
 
 :::quiz rust-structs-check Quick check
@@ -386,9 +414,9 @@ For `peak`, start with `self.start` and loop over `&self.history` keeping the ma
 > `&self` borrows the value; the caller keeps it.
 
 ? How do you call an associated function like `new`?
-- [ ] `bet.new()`
-- [x] `Bet::new()`
-- [ ] `new Bet()`
+- [ ] `item.new()`
+- [x] `LineItem::new()`
+- [ ] `new LineItem()`
 > Associated functions don't take `self`, so they're called on the type with `::`.
 
 ? What does `#[derive(Debug)]` do?

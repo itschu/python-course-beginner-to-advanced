@@ -53,12 +53,12 @@ Run this cell. It has a mistake, so it never gets to the first `println!`:
 ```rust expect-error
 fn main() {
     println!("This line never runs");
-    let goals = 3;
-    println!("Goals: {}", gaols);
+    let retries = 3;
+    println!("Retries: {}", retires);
 }
 ```
 
-Read the error from the top. Rust's compiler errors are famously helpful: it shows the exact line, underlines the problem, and usually suggests the fix (`help: a local variable with a similar name exists: goals`). **Learning Rust is mostly learning to read these messages**, so never skim them.
+Read the error from the top. Rust's compiler errors are famously helpful: it shows the exact line, underlines the problem, and usually suggests the fix (`help: a local variable with a similar name exists: retries`). **Learning Rust is mostly learning to read these messages**, so never skim them.
 
 ## Printing values
 
@@ -66,12 +66,12 @@ Read the error from the top. Rust's compiler errors are famously helpful: it sho
 
 ```rust
 fn main() {
-    let team = "Arsenal";
-    let goals = 3;
-    println!("{team} scored {goals} goals");          // like f"{team} scored {goals} goals"
-    println!("{} scored {} goals", team, goals);      // positional values
-    println!("Win probability: {:.3}", 1.0 / 2.25);   // 3 decimal places, like {:.3f}
-    println!("{:>8}|{:<8}|", "right", "left");        // alignment, like Python
+    let service = "checkout";
+    let errors = 3;
+    println!("{service} logged {errors} errors");         // like f"{service} logged {errors} errors"
+    println!("{} logged {} errors", service, errors);     // positional values
+    println!("Error rate: {:.3}", 3.0 / 1_532.0);         // 3 decimal places, like {:.3f}
+    println!("{:>8}|{:<8}|", "right", "left");            // alignment, like Python
     print!("no newline, ");
     println!("then a newline");
 }
@@ -81,10 +81,10 @@ fn main() {
 
 ```rust
 fn main() {
-    let scores = vec![2, 0, 3, 1];      // vec! makes a growable list, like a Python list
-    println!("{:?}", scores);
-    println!("{scores:?}");
-    println!("{scores:#?}");            // pretty-printed over several lines
+    let latencies = vec![38, 41, 120, 39];   // vec! makes a growable list, like a Python list
+    println!("{:?}", latencies);
+    println!("{latencies:?}");
+    println!("{latencies:#?}");              // pretty-printed over several lines
 }
 ```
 
@@ -107,8 +107,8 @@ fn main() {
 On your own machine you'll rarely call `rustc` directly. **Cargo** is Rust's build tool and package manager in one, playing the roles of `uv`, `pip`, `pytest` and `ruff` together:
 
 ```bash
-cargo new betting_tools      # create a project (like uv init)
-cd betting_tools
+cargo new log_tools          # create a project (like uv init)
+cd log_tools
 cargo run                    # compile and run src/main.rs
 cargo test                   # run the tests (like pytest)
 cargo build --release        # an optimised executable in target/release/
@@ -163,35 +163,43 @@ fn greets_ferris() {
 
 Notice the hint: in Rust, the last expression in a function body, without a `;`, is its return value. You'll see why in [Functions and control flow](/learn/rust-foundations/functions-and-control-flow).
 
-:::exercise rust-format-odds Format odds
-Write `describe_odds(team: &str, odds: f64) -> String` that returns, for example, `Arsenal @ 2.50 (40.0%)`: the team, the decimal odds with 2 decimal places, and the implied probability (`1 / odds`) as a percentage with 1 decimal place.
+:::exercise rust-format-status A status line
+A monitoring dashboard shows one line per service. Write `status_line(service: &str, uptime: f64, latency_ms: f64) -> String` that returns, for example, `checkout: 99.95% up, 120.5 ms`: the service name, the uptime percentage with 2 decimal places, and the average latency in milliseconds with 1 decimal place.
+
+`uptime` is given as a fraction (0.9995 means 99.95%), so multiply it by 100 first.
 
 @@starter
-fn describe_odds(team: &str, odds: f64) -> String {
+fn status_line(service: &str, uptime: f64, latency_ms: f64) -> String {
     todo!()
 }
 
 @@solution
-fn describe_odds(team: &str, odds: f64) -> String {
-    let probability = 100.0 / odds;
-    format!("{team} @ {odds:.2} ({probability:.1}%)")
+fn status_line(service: &str, uptime: f64, latency_ms: f64) -> String {
+    let percent = uptime * 100.0;
+    format!("{service}: {percent:.2}% up, {latency_ms:.1} ms")
 }
 
 @@tests
-/// Arsenal at 2.5 is 40%
+/// The checkout service
 #[test]
-fn arsenal() {
-    assert_eq!(describe_odds("Arsenal", 2.5), "Arsenal @ 2.50 (40.0%)");
+fn checkout() {
+    assert_eq!(status_line("checkout", 0.9995, 120.46), "checkout: 99.95% up, 120.5 ms");
 }
 
-/// Rounds the probability to 1 decimal place
+/// A service that was always up
 #[test]
-fn rounding() {
-    assert_eq!(describe_odds("Draw", 3.3), "Draw @ 3.30 (30.3%)");
+fn always_up() {
+    assert_eq!(status_line("search", 1.0, 38.0), "search: 100.00% up, 38.0 ms");
+}
+
+/// Uptime is a fraction, so it must be multiplied by 100
+#[test]
+fn fraction() {
+    assert_eq!(status_line("login", 0.5, 7.04), "login: 50.00% up, 7.0 ms");
 }
 
 @@hint
-Compute the percentage first: `let probability = 100.0 / odds;`. Then use `{odds:.2}` and `{probability:.1}` inside `format!`.
+Compute the percentage first: `let percent = uptime * 100.0;`. Then use `{percent:.2}` and `{latency_ms:.1}` inside `format!`.
 :::
 
 :::quiz rust-welcome-check Quick check

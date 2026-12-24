@@ -1,7 +1,7 @@
 ---
 title: Strings and text
-summary: String versus &str, UTF-8, building and searching text, splitting lines and parsing numbers.
-minutes: 45
+summary: String versus &str, UTF-8, building and searching text, splitting lines, parsing numbers, and the tools real parsers use.
+minutes: 50
 kind: lesson
 language: rust
 ---
@@ -144,6 +144,44 @@ fn main() {
 }
 ```
 
+## More tools for parsing text
+
+A few methods do most of the work in real parsers:
+
+```rust
+fn main() {
+    // split_once: split at the first separator only, like str.partition
+    let header = "Content-Type: text/html; charset=utf-8";
+    if let Some((name, value)) = header.split_once(": ") {
+        println!("{name} = {value}");
+    }
+
+    // strip_prefix / strip_suffix: remove a known start or end, if it's there
+    let line = "ERROR disk full";
+    match line.strip_prefix("ERROR ") {
+        Some(message) => println!("error: {message}"),
+        None => println!("not an error"),
+    }
+    println!("{:?}", "report.csv".strip_suffix(".csv"));
+
+    // char_indices: each character with its byte position, safe for slicing
+    let name = "Zoë Ng";
+    for (i, c) in name.char_indices() {
+        if c == ' ' {
+            println!("first name: {}", &name[..i]);
+        }
+    }
+
+    // byte strings: b"..." is a &[u8; N], for protocols that speak bytes, not text
+    let command: &[u8] = b"AT+RST\r\n";
+    println!("{} bytes, first {}", command.len(), command[0]);
+}
+```
+
+`char_indices` matters because a byte position from `char_indices` (or `find`) is always on a character boundary, so slicing there can't panic.
+
+One more subtlety: a `char` is one Unicode **code point**, which isn't always what a person sees as one character. An emoji with a skin tone, or a letter followed by a separate combining accent, is several `char`s. For text shown to users (truncating a name to fit a screen, for example), the `unicode-segmentation` crate splits text into what users see as characters.
+
 ## Practice
 
 :::exercise rust-parse-score Parse a score
@@ -186,7 +224,7 @@ fn big() {
 :::
 
 :::exercise rust-team-code Team code
-Write `team_code(name: &str) -> String` that returns the first three letters of a team name in upper case, ignoring spaces: `"Aston Villa"` gives `"AST"` and `"Malmö"` gives `"MAL"`. If the name has fewer than three letters, return all of them.
+Write `team_code(name: &str) -> String` that returns the first three letters of a team name in upper case, ignoring spaces: `"Aston Villa"` gives `"AST"` and `"Örebro"` gives `"ÖRE"`. Count characters, not bytes: `Ö` is one character but two bytes. If the name has fewer than three letters, return all of them.
 
 @@starter
 fn team_code(name: &str) -> String {
@@ -209,10 +247,10 @@ fn villa() {
     assert_eq!(team_code("Aston Villa"), "AST");
 }
 
-/// Works with accented letters
+/// Works when an accented letter is one of the first three
 #[test]
 fn accents() {
-    assert_eq!(team_code("Malmö"), "MAL");
+    assert_eq!(team_code("Örebro"), "ÖRE");
 }
 
 /// Skips spaces at the start

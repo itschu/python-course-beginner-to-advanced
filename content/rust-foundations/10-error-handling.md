@@ -1,7 +1,7 @@
 ---
 title: Error handling with Result
-summary: panic versus Result, the ? operator, your own error types, and turning Options into Results.
-minutes: 55
+summary: panic versus Result, the ? operator, your own error types with Error and From, Box<dyn Error>, and turning Options into Results.
+minutes: 65
 kind: lesson
 language: rust
 ---
@@ -10,7 +10,7 @@ Python signals problems with **exceptions**: any function might raise one, and y
 
 ## 1. Bugs: panic
 
-A **panic** means "this should never happen, the program is broken". It stops the program (or the thread) with a message. Indexing past the end of a `Vec`, `.unwrap()` on `None`, integer overflow in debug builds, and `todo!()` all panic. You can panic yourself:
+A **panic** means "this should never happen, the program is broken". It stops the program (or the thread) with a message. Indexing past the end of a `Vec`, `.unwrap()` on `None`, integer overflow in debug builds, and `todo!()` all panic. (In release builds integer overflow wraps silently instead, as [Variables, mutability and types](/learn/rust-foundations/variables-and-types) explains, which is one more reason to choose `checked_add` and friends deliberately.) You can panic yourself:
 
 ```rust expect-error
 fn set_stake(stake: f64) {
@@ -153,7 +153,72 @@ fn main() {
 }
 ```
 
-Implementing `Display` (the `{}` format) gives the error a human-readable message. In real projects, the [`thiserror`](https://docs.rs/thiserror) crate writes that `impl` for you, and [`anyhow`](https://docs.rs/anyhow) gives applications one easy error type for everything.
+Implementing `Display` (the `{}` format) gives the error a human-readable message.
+
+## Making it a real error: std::error::Error and From
+
+Two more small pieces turn your enum into an error type that the rest of the Rust world understands.
+
+1. `impl std::error::Error for OddsError {}` declares "this is an error". The trait's methods all have defaults, so the body can be empty; it requires `Debug` and `Display`, which you already have. Code that handles *any* error, such as logging libraries, asks for this trait.
+2. `impl From<ParseFloatError> for OddsError` says how to turn a library's error into yours. Then `?` does the conversion **automatically**, so the `map_err` disappears.
+
+```rust
+use std::error::Error;
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum ConfigError {
+    BadNumber(ParseIntError),
+    PortZero,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ConfigError::BadNumber(e) => write!(f, "port isn't a number ({e})"),
+            ConfigError::PortZero => write!(f, "port 0 isn't allowed"),
+        }
+    }
+}
+
+impl Error for ConfigError {}
+
+impl From<ParseIntError> for ConfigError {
+    fn from(e: ParseIntError) -> Self {
+        ConfigError::BadNumber(e)
+    }
+}
+
+fn parse_port(text: &str) -> Result<u16, ConfigError> {
+    let port: u16 = text.trim().parse()?;      // ParseIntError -> ConfigError, via From
+    if port == 0 {
+        return Err(ConfigError::PortZero);
+    }
+    Ok(port)
+}
+
+// Box<dyn Error>: "any kind of error". Handy at the top of a program.
+fn load(settings: &[&str]) -> Result<Vec<u16>, Box<dyn Error>> {
+    let mut ports = Vec::new();
+    for s in settings {
+        ports.push(parse_port(s)?);            // ConfigError -> Box<dyn Error>
+    }
+    Ok(ports)
+}
+
+fn main() {
+    println!("{:?}", load(&["8080", " 443 "]));
+    let bad_inputs: [&[&str]; 2] = [&["8080", "http"], &["0"]];
+    for bad in bad_inputs {
+        if let Err(e) = load(bad) {
+            println!("error: {e}");
+        }
+    }
+}
+```
+
+`Box<dyn Error>` can hold any type that implements `Error`, so a function returning it can use `?` on errors of several different types. The price is that callers can no longer `match` on which error it was, so use it in `main` and in small tools, and a specific enum in code that other code calls. Phase 11's [Designing errors](/learn/professional-rust/designing-errors) builds on exactly this, including the [`thiserror`](https://docs.rs/thiserror) crate, which writes the `Display`, `Error` and `From` impls for you, and [`anyhow`](https://docs.rs/anyhow), a better `Box<dyn Error>` for applications.
 
 ## Converting between Option and Result
 
@@ -242,62 +307,73 @@ Split and trim: `line.split(',').map(|f| f.trim()).collect::<Vec<&str>>()`. Chec
 `fields[2].parse().map_err(|_| "bad goals".to_string())?` parses or returns the error.
 :::
 
-:::exercise rust-result-total-stake Total stake
-A betting slip is text with one stake per line. Write `total_stake(slip: &str) -> Result<f64, String>` that adds up all the stakes, using `?`. Blank lines are skipped. Any line that isn't a number, or is a negative number, makes the whole function return `Err`.
+:::exercise rust-result-statement Total a bank statement
+A bank exports a statement as text, one transaction per line: a description, a comma, and the amount in **pence** (negative for money going out), like `Salary,250000` or `Rent,-95000`. Write `statement_total(text: &str) -> Result<i64, String>` that adds up all the amounts, using `?`.
+
+- Blank lines are skipped.
+- A line without a comma, or whose amount isn't a whole number, makes the whole function return `Err`. The message must contain the **line number**, counting from 1 (blank lines count too), like `line 3: ...`, so whoever exported the file can find the problem.
 
 @@starter
-fn total_stake(slip: &str) -> Result<f64, String> {
+fn statement_total(text: &str) -> Result<i64, String> {
     todo!()
 }
 
 @@solution
-fn parse_stake(line: &str) -> Result<f64, String> {
-    let stake: f64 = line.parse().map_err(|_| format!("not a stake: {line:?}"))?;
-    if stake < 0.0 {
-        return Err(format!("negative stake: {stake}"));
-    }
-    Ok(stake)
+fn parse_amount(line: &str) -> Result<i64, String> {
+    let (_, amount) = line.split_once(',').ok_or("missing comma".to_string())?;
+    amount.trim().parse().map_err(|_| format!("bad amount {:?}", amount.trim()))
 }
 
-fn total_stake(slip: &str) -> Result<f64, String> {
-    let mut total = 0.0;
-    for line in slip.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+fn statement_total(text: &str) -> Result<i64, String> {
+    let mut total = 0;
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
             continue;
         }
-        total += parse_stake(line)?;
+        let amount = parse_amount(line).map_err(|e| format!("line {}: {e}", i + 1))?;
+        total += amount;
     }
     Ok(total)
 }
 
 @@tests
-/// Adds the stakes
+/// Adds money in and money out
 #[test]
 fn adds() {
-    assert_eq!(total_stake("10\n5.5\n4.5"), Ok(20.0));
+    assert_eq!(statement_total("Salary,250000\nRent,-95000\nCoffee,-340"), Ok(154_660));
 }
 
 /// Skips blank lines
 #[test]
 fn blanks() {
-    assert_eq!(total_stake("10\n\n  \n5"), Ok(15.0));
+    assert_eq!(statement_total("A,100\n\n   \nB,-50"), Ok(50));
 }
 
-/// Rejects text
+/// An empty statement totals 0
 #[test]
-fn text() {
-    assert!(total_stake("10\nten").is_err());
+fn empty() {
+    assert_eq!(statement_total(""), Ok(0));
 }
 
-/// Rejects negative stakes
+/// A bad amount is an error that names its line
 #[test]
-fn negative() {
-    assert!(total_stake("10\n-5").is_err());
+fn bad_amount() {
+    let err = statement_total("A,100\nB,12.50").unwrap_err();
+    assert!(err.contains("line 2"), "the message was {err:?}");
+}
+
+/// A missing comma is an error, and blank lines still count when numbering
+#[test]
+fn missing_comma() {
+    let err = statement_total("A,100\n\nB 300").unwrap_err();
+    assert!(err.contains("line 3"), "the message was {err:?}");
 }
 
 @@hint
-A helper `fn parse_stake(line: &str) -> Result<f64, String>` keeps `total_stake` short: then `total += parse_stake(line)?;`.
+`text.lines().enumerate()` gives `(index, line)` pairs, with the index starting at 0, so the line number is `i + 1`.
+
+@@hint
+A helper `fn parse_amount(line: &str) -> Result<i64, String>` keeps it short. Use `line.split_once(',')` and `.ok_or(...)?` for the comma, then `.parse().map_err(...)`. In the loop, add the line number with `.map_err(|e| format!("line {}: {e}", i + 1))?`.
 :::
 
 :::exercise rust-custom-error A sensor error type
