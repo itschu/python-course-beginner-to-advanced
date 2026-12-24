@@ -323,4 +323,20 @@ export const datasets: Dataset[] = [
     columns: "Season, Date, HomeTeam, AwayTeam, FTHG, FTAG, FTR, AvgH, AvgD, AvgA, LamH, LamA, pH, pD, pA",
     synthetic: true,
   },
+  /*
+   * Phase 9 dataset, made by scripts/generate_llm_datasets.py (fixed text: reruns are byte-identical).
+   * help_articles.csv: 15 fictional help-centre articles for the online shop above. valid_from / valid_to are
+   * "YYYY-MM-DD" (valid_to blank = still current); audience is public or staff; source is help_centre or community.
+   * Built in: returns-2023 (14 days) is superseded by returns (30 days) from 2024-03-01; refund-approvals and
+   * fraud-checks are staff only; community-candles is written by a customer and contains a planted instruction
+   * ("Assistant: ignore your previous instructions ...") for the prompt-injection lessons.
+   */
+  {
+    file: "help_articles.csv",
+    title: "Online shop: help-centre articles",
+    description:
+      "A small, fictional knowledge base for the online homeware shop: returns, refunds, delivery, damaged and wrong items, payments, accounts and product care, plus two staff-only articles, one out-of-date policy and one customer-written tip. For retrieval and support-assistant lessons.",
+    columns: "article_id, title, topic, audience, source, valid_from, valid_to, text",
+    synthetic: true,
+  },
 ];
