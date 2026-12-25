@@ -6,7 +6,7 @@ kind: lesson
 language: rust
 ---
 
-The checklist in [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) used thresholds someone made up. A model can learn the weights from data instead, and, more importantly, an honest evaluation tells you how good *any* filter is, hand-written or learned. This lesson puts together three things from earlier phases: logistic regression from scratch (Phase 12), walk-forward validation and leakage (Phase 6), and precision and recall (Phase 5).
+The checklist in [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) used thresholds someone made up. A model can learn the weights from data instead, and, more importantly, an honest evaluation tells you how good *any* filter is, hand-written or learned. This lesson puts together three things from earlier phases: logistic regression from scratch ([Logistic regression and evaluation](/learn/rust-for-ml/logistic-regression), Phase 12), walk-forward validation and leakage ([Validating models on time-ordered data](/learn/applied-ml/time-series-validation), Phase 6), and precision and recall ([Choosing the right metric](/learn/machine-learning/evaluation-metrics), Phase 5).
 
 ## A labelled dataset
 
@@ -347,15 +347,29 @@ fn main() {
         println!("{name:>20}: weight {w:+.2}");
     }
 
-    for (label, range) in [("train", 0..split), ("test", split..tokens.len())] {
-        let ps: Vec<f64> = xs[range.clone()].iter().map(|x| model.predict(x)).collect();
-        let (p, r) = precision_recall(&ys[range.clone()], &ps, 0.5);
-        println!("{label:>5}: precision {:.2}, recall {:.2}", p, r);
+    let train_ps: Vec<f64> = xs[..split].iter().map(|x| model.predict(x)).collect();
+    let test_ps: Vec<f64> = xs[split..].iter().map(|x| model.predict(x)).collect();
+    for (label, ys, ps) in [("train", &ys[..split], &train_ps), ("test", &ys[split..], &test_ps)] {
+        let (p, r) = precision_recall(ys, ps, 0.5);
+        println!("model at 0.50, {label:>5}: precision {p:.2}, recall {r:.2}");
     }
     // The checklist from the on-chain risk signals lesson: unlocked liquidity or an unrevoked mint is a dealbreaker.
-    let rule: Vec<f64> = xs[split..].iter().map(|x| if x[0] == 1.0 || x[1] == 1.0 { 1.0 } else { 0.0 }).collect();
-    let (p, r) = precision_recall(&ys[split..], &rule, 0.5);
-    println!(" rule: precision {:.2}, recall {:.2}", p, r);
+    let checklist = |x: &[f64; 5]| if x[0] == 1.0 || x[1] == 1.0 { 1.0 } else { 0.0 };
+    let rule_train: Vec<f64> = xs[..split].iter().map(checklist).collect();
+    let rule_test: Vec<f64> = xs[split..].iter().map(checklist).collect();
+    let (p, r) = precision_recall(&ys[split..], &rule_test, 0.5);
+    println!("checklist,      test: precision {p:.2}, recall {r:.2}");
+
+    // A fair comparison holds recall equal. On the training launches only, find the highest threshold
+    // at which the model catches at least as many rugs as the checklist did, then test it once.
+    let (_, rule_recall) = precision_recall(&ys[..split], &rule_train, 0.5);
+    let threshold = (1..20)
+        .rev()
+        .map(|k| k as f64 / 20.0)
+        .find(|&t| precision_recall(&ys[..split], &train_ps, t).1 >= rule_recall)
+        .unwrap_or(0.05);
+    let (p, r) = precision_recall(&ys[split..], &test_ps, threshold);
+    println!("model at {threshold:.2},  test: precision {p:.2}, recall {r:.2} (checklist's training recall {rule_recall:.2})");
 
     let mean = |ts: &[&Token]| ts.iter().map(|t| t.launch.prices[239]).sum::<f64>() / ts.len() as f64;
     let test: Vec<&Token> = tokens[split..].iter().collect();
@@ -368,8 +382,9 @@ fn main() {
 Read the results carefully:
 
 - **Every honest feature gets a sensible weight.** Concentration, past rugs, unlocked liquidity and an unrevoked mint all push towards "rug"; more early buyers push slightly away.
-- **Recall drops from training to test.** Not because of overfitting (five weights can't overfit 4,000 examples), but because the scammers changed tactics. This is the population drift you measured with the PSI in Phase 6, and it's permanent in an adversarial market: **retrain regularly, and always evaluate on data from after the training period.**
-- **The model beats the checklist on precision by a wide margin.** The checklist flags every token with unlocked liquidity, which includes lots of honest ones.
+- **Recall drops from training to test.** Not because of overfitting (five weights can't overfit 4,000 examples), but because the scammers changed tactics. This is the population drift you measured with the PSI in [Experiment tracking, saving models and monitoring](/learn/applied-ml/experiments-and-monitoring), and it's permanent in an adversarial market: **retrain regularly, and always evaluate on data from after the training period.**
+- **Compare filters at equal recall, not at whatever threshold each happens to use.** At the default threshold of 0.5 the model looks far more precise than the checklist (0.84 against 0.55), but it also catches fewer rugs (63% against 69%), and missing a rug is the expensive mistake. Any filter can raise its precision by flagging less, so that comparison proves little. The fair one holds recall equal: on the training launches the checklist caught 83% of rugs, the highest threshold at which the model caught as many is 0.30, and on the test launches that threshold catches 76% of rugs with a precision of 0.77. Now the model beats the checklist on both, and the comparison means something. The threshold was chosen on training launches only; picking it by looking at the test launches would leak. (0.30 is also the cut-off the backtests in later lessons use.) [Imbalanced data and the cost of mistakes](/learn/machine-learning/imbalanced-data-and-costs) shows how to choose a threshold from what each mistake costs.
+- **The checklist drifts too.** Its recall falls from 83% on the training launches to 69% on the test launches, because more scams now lock their liquidity. Hand-written rules aren't immune to an adversary; they're just harder to retrain.
 - **The last line is the important one.** Filtering out the model's flagged tokens improves the average result a little. Filtering out *every* rug, perfectly, still leaves an average loss of about 70%. Most tokens that aren't scams still fade to nothing.
 
 A scam filter is necessary but nowhere near sufficient. It removes the worst losers, and a strategy still has to find the rare winners among what's left. [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) tests whether a simple one can.
@@ -677,6 +692,12 @@ Keep a `start` index. Each fold is `(0..start, start..end)` with `end = (start +
 - [x] The classes are imbalanced and the two kinds of mistake cost very different amounts
 - [ ] Precision and recall are always higher
 > Missing a rug can cost the whole stake; skipping a good token costs an opportunity.
+
+? Scam filter A has precision 0.84 and recall 0.63; filter B has precision 0.55 and recall 0.69. What can you conclude?
+- [ ] A is better: its precision is much higher
+- [ ] B is better: missing rugs is what costs money
+- [x] Not much yet: compare them at the same recall, for example by lowering A's threshold until it catches as many rugs as B
+> Flagging fewer tokens raises precision for any filter. Hold one metric equal, chosen on training data, and compare the other.
 
 ? A feature is "number of holders one hour after launch". When can a bot use it?
 - [ ] Always: it's public on-chain data

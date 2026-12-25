@@ -23,7 +23,7 @@ Each simulated token gets one of four fates when it launches:
 
 Prices move by a random percentage each minute, a **geometric random walk**: multiply by $e^{\mu + \sigma Z}$ where $\mu$ is the fate's drift, $\sigma$ the token's volatility (3–9% a minute, which is wild but realistic for new tokens) and $Z$ a standard normal sample. Prices are relative to the launch price, so 2.0 means "doubled" and 0.01 means "lost 99%".
 
-The random generator is the xorshift you used in Phase 12, plus Box–Muller to turn uniform samples into normal ones. Seeding it makes every run identical, which matters more than it sounds: when a backtest result changes, you want to know it's because your code changed, not your luck.
+The random generator is the xorshift you used in Phase 12 ([Logistic regression and evaluation](/learn/rust-for-ml/logistic-regression)), plus Box–Muller to turn uniform samples into normal ones. Seeding it makes every run identical, which matters more than it sounds: when a backtest result changes, you want to know it's because your code changed, not your luck.
 
 ```rust
 /// A tiny deterministic random generator (xorshift), so we need no crates.
@@ -291,7 +291,7 @@ fn main() {
 }
 ```
 
-Same strategy, same market. On the full universe it loses about 70%; on the survivors it makes over 600%. The filter didn't select tokens you could have identified at launch: it selected tokens by their *future*, which is a form of the data leakage you met in Phase 6. **Any backtest of meme coins has to include every token that launched, dead ones included.** That's one reason the backtester in [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) replays the simulator's full output rather than a list of interesting tokens.
+Same strategy, same market. On the full universe it loses about 70%; on the survivors it makes over 600%. The filter didn't select tokens you could have identified at launch: it selected tokens by their *future*, which is a form of the data leakage you met in Phase 6 ([Data leakage, the silent killer](/learn/applied-ml/data-leakage)). **Any backtest of meme coins has to include every token that launched, dead ones included.** That's one reason the backtester in [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly) replays the simulator's full output rather than a list of interesting tokens.
 
 :::tip How realistic is this?
 The proportions here are illustrative, not measured. Real launchpads see tens of thousands of tokens a day, and analyses of them consistently find that only a tiny fraction ever reach a decentralised exchange, and that most of those lose nearly all their value. The *shape* is what matters for this elective: mostly zeros, a few huge winners, and lots of tokens that look like winners for a while.

@@ -6,7 +6,7 @@ kind: lesson
 language: rust
 ---
 
-A strategy that looks profitable before costs is not a strategy. In Phase 6 you saw transaction costs turn forex backtests negative. Meme coins are worse: pools are small, trades are many, and some of the other traders are bots designed to profit from you specifically.
+A strategy that looks profitable before costs is not a strategy. In [Forex and trading strategies](/learn/applied-ml/forex-and-trading) (Phase 6) you saw transaction costs turn forex backtests negative. Meme coins are worse: pools are small, trades are many, and some of the other traders are bots designed to profit from you specifically.
 
 ## Every cost of a trade
 

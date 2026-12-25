@@ -124,7 +124,7 @@ The pool formula is fair, and that's exactly the problem: it will happily sell y
 
 - **Rug pulls.** Whoever added the liquidity can often remove it, taking the SOL side and leaving holders with tokens nobody can buy. Liquidity that's been *burned* (sent to an address no one controls) or *locked* can't be pulled this way.
 - **Insider supply.** The creator and friends buy first, often from many wallets, and sell into the buyers who arrive later.
-- **Dangerous permissions.** A token whose *mint authority* hasn't been revoked can be inflated at will; a *freeze authority* can stop your wallet from selling.
+- **Dangerous permissions.** A token whose *mint authority* hasn't been revoked can be inflated at will; a *freeze authority* can stop your wallet from selling. Tokens made with Solana's newer Token-2022 program can carry further powers, such as a *permanent delegate* that can move tokens out of any holder's wallet ([Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals)).
 - **Fading attention.** Even without a scam, most tokens simply stop getting new buyers. With no new money, the only direction is down.
 - **Bots, everywhere.** Snipers buy in the same block as the launch, and sandwich bots trade around your orders ([Fees, slippage and sandwich attacks](/electives/meme-coin-trading/fees-slippage-and-sandwiches)). Your competition is software.
 

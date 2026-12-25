@@ -6,7 +6,7 @@ kind: lesson
 language: rust
 ---
 
-Everything so far has run on simulated data. This lesson covers what changes when the bot meets a real chain. Most of the code here needs crates from crates.io (`tokio`, `reqwest`, `serde` and Solana's SDK), so it's shown for reference and runs on your own computer, not in the browser. The runnable parts are the ones that matter most: the checks that stop a bot from doing damage.
+Everything so far has run on simulated data. This lesson covers what changes when the bot meets a real chain. Most of the code here needs crates from crates.io that the browser can't run (`reqwest` for HTTP and Solana's keypair crates, alongside `tokio` and `serde`), so it's shown for reference and runs on your own computer with Cargo. [Tokio in practice](/learn/professional-rust/tokio-in-practice) and [Serde and data formats](/learn/professional-rust/serde-and-data-formats) cover the async runtime and the JSON handling it relies on. The runnable parts are the ones that matter most: the checks that stop a bot from doing damage.
 
 :::warning Before you connect anything
 Run the bot in **paper mode against the live market** for weeks before trading real money, and then trade amounts you can afford to lose entirely. Check the rules where you live: many countries treat every crypto trade as a taxable event, and some restrict trading bots or particular platforms. This lesson is about engineering, not advice on whether to trade.
@@ -23,25 +23,38 @@ The structure from [Designing the bot](/electives/meme-coin-trading/designing-th
 | Executor | `paper_fill` | Get a quote and a swap transaction from an aggregator, sign it locally, send it, wait for confirmation |
 | Book | In memory | In memory, **reconciled against on-chain balances** at start-up and after every fill |
 
-A quote from Jupiter's swap API, for example, is one HTTP request. The endpoint and fields below follow its documentation at the time of writing; APIs like this change, so check the current docs before relying on them:
+A quote from Jupiter's swap API, for example, is one HTTP request. The endpoint and fields below follow Jupiter's developer docs as we checked them on 25 December 2026: Swap API V2 at `https://api.jup.ag/swap/v2`, with an API key from Jupiter's developer portal sent in an `x-api-key` header (keyless requests work too, at a much lower rate limit). (Older tutorials use the keyless `lite-api.jup.ag` host and the V1 `/quote` endpoint. Jupiter says it is phasing that host out, and recommends V2.) APIs like this change, and Jupiter's retirement date for the old host has already been postponed, so check the current docs before relying on any of it:
 
 ```rust static
-// Cargo.toml: tokio = { version = "1", features = ["full"] }, reqwest = { version = "0.12", features = ["json"] },
+// Cargo.toml: tokio = { version = "1", features = ["full"] },
+//             reqwest = { version = "0.13", features = ["json", "query"] },
 //             serde = { version = "1", features = ["derive"] }
 use serde::Deserialize;
 
+/// The fields of Jupiter's /order response this bot uses.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Quote {
-    out_amount: String,       // integers arrive as strings so nothing loses precision
-    price_impact_pct: String,
+struct Order {
+    out_amount: String,             // integers arrive as strings so nothing loses precision
+    other_amount_threshold: String, // the minimum output after slippage
+    price_impact: f64,              // in percentage points: -0.1 means -0.1%
+    transaction: Option<String>,    // an unsigned transaction, only when you pass `taker`
 }
 
 const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 
-async fn quote_buy(client: &reqwest::Client, token_mint: &str, lamports: u64, slippage_bps: u16) -> reqwest::Result<Quote> {
+/// A quote for buying `token_mint` with `lamports` of SOL. `api_key` comes from an environment
+/// variable, like every other secret the bot holds.
+async fn quote_buy(
+    client: &reqwest::Client,
+    api_key: &str,
+    token_mint: &str,
+    lamports: u64,
+    slippage_bps: u16,
+) -> reqwest::Result<Order> {
     client
-        .get("https://lite-api.jup.ag/swap/v1/quote")
+        .get("https://api.jup.ag/swap/v2/order")
+        .header("x-api-key", api_key)
         .query(&[
             ("inputMint", SOL_MINT.to_string()),
             ("outputMint", token_mint.to_string()),
@@ -56,22 +69,26 @@ async fn quote_buy(client: &reqwest::Client, token_mint: &str, lamports: u64, sl
 }
 ```
 
-The swap itself is a second request that returns an unsigned transaction. Your bot signs it with its own key, locally, and sends it through an RPC node. **No service should ever receive your private key.**
+Two details matter. `reqwest` 0.13 only has `.query()` with its `query` feature switched on, which is why it's in `Cargo.toml`. And leaving `slippageBps` out lets Jupiter choose the slippage for you; this bot sets its own, computed as in [Fees, slippage and sandwich attacks](/electives/meme-coin-trading/fees-slippage-and-sandwiches), so it always knows the minimum output it accepted.
+
+To swap rather than just quote, add a `taker` parameter (the bot wallet's **public** key). The same request then returns an unsigned transaction. Your bot signs it locally with its own key and posts the signed transaction to `/swap/v2/execute` with the order's `requestId`, or builds its own transaction with `/swap/v2/build` and sends it through an RPC node. Either way, only a signature leaves your machine. **No service should ever receive your private key.**
 
 ## Keeping keys safe
 
 A trading bot holds a private key that can spend everything in its wallet, so treat the key like cash in an envelope:
 
 - **Use a dedicated hot wallet** for the bot, funded with only what it's allowed to lose. Keep everything else in a separate wallet the bot can't access, ideally a hardware wallet.
-- **Load the key from a file whose path is in an environment variable**, readable only by your user (`chmod 600`). Never put a key or seed phrase in code, in a config file in your repository, or in a chat message.
+- **Load the key from a file whose path is in an environment variable**, readable only by your user (`chmod 600`). Never put a key or seed phrase in code, in a config file in your repository, or in a chat message. The same goes for API keys, such as the aggregator's.
 - **Add key files to `.gitignore` before you create them.** Bots scan public repositories for leaked keys and drain them within minutes.
 - **Never run someone else's "sniper bot" with your key.** Fake trading bots, shared on social media, chat groups and code-hosting sites, are one of the most common ways people lose their crypto: the bot's real job is to send your key or your funds to its author. The same goes for websites that ask you to "connect your wallet" to claim something.
 - **Check every crate name before adding it.** Typo-squatted packages that steal keys have appeared in several package registries. Prefer well-known crates, pin versions in `Cargo.lock`, and run `cargo audit`.
 
 ```rust static
-use solana_sdk::signature::{read_keypair_file, Signer};
+// Cargo.toml: solana-keypair = "4", solana-signer = "4"
+use solana_keypair::{read_keypair_file, Keypair};
+use solana_signer::Signer;
 
-fn load_wallet() -> Result<solana_sdk::signature::Keypair, Box<dyn std::error::Error>> {
+fn load_wallet() -> Result<Keypair, Box<dyn std::error::Error>> {
     let path = std::env::var("BOT_KEYPAIR").map_err(|_| "set BOT_KEYPAIR to the path of the bot's keypair file")?;
     let keypair = read_keypair_file(&path)?;
     println!("trading from {}", keypair.pubkey()); // the public key is safe to print; the keypair never is
@@ -137,7 +154,7 @@ Only move to live trading if paper trading matches what the backtest promised, a
 
 ## Running it
 
-A bot that runs unattended needs the operational habits of any production service, from Phase 8 and the capstone:
+A bot that runs unattended needs the operational habits of any production service, from [Observability](/learn/backend/observability) in Phase 8 and the capstone:
 
 - **Log every decision with its reason**, every order, and every fill, in a structured format (JSON lines), so you can rebuild what happened.
 - **Reconcile on start-up and after each fill**: the book must match the wallet's on-chain balances. If it doesn't, halt and alert rather than guess.

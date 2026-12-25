@@ -175,11 +175,17 @@ Write one `swap_out` helper (from [How meme coins trade](/electives/meme-coin-tr
 :::
 
 :::exercise meme-cp-filter Scoring a launch
-Combine the checks from [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) with a probability, as a bot's pre-trade filter. Write `decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision`:
+Combine the checks from [Reading on-chain risk signals](/electives/meme-coin-trading/on-chain-risk-signals) with a probability, as a bot's pre-trade filter. The starter has the types, including the `Extension` enum a parser of Token-2022 mints would produce. Write `decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision`, checking in this order:
 
-- If the mint authority isn't revoked, return `Decision::Skip("mint authority")`; else if the freeze authority isn't revoked, `Decision::Skip("freeze authority")`. These are dealbreakers whatever the model says.
-- Otherwise, if `rug_risk >= max_risk`, return `Decision::Skip("rug risk")`.
-- Otherwise return `Decision::Watch`: the token goes to the entry rule.
+1. If the mint authority isn't revoked, return `Decision::Skip("mint authority")`; else if the freeze authority isn't revoked, `Decision::Skip("freeze authority")`.
+2. Then go through `facts.extensions` **in order** and skip on the first dealbreaker, with this reason:
+   - `PermanentDelegate`: `"permanent delegate"`; `TransferHook`: `"transfer hook"`; `Pausable`: `"pausable"`; `DefaultFrozen`: `"default frozen"`; `Unknown(_)`: `"unknown extension"`
+   - `TransferFee` with `adjustable: true`: `"adjustable fee"`; a fixed fee above 100 basis points: `"transfer fee"`
+   - `Metadata`, and a fixed fee of 100 basis points or less, are allowed: the fee is a cost the backtest pays, not a reason to skip.
+3. Otherwise, if `rug_risk >= max_risk`, return `Decision::Skip("rug risk")`.
+4. Otherwise return `Decision::Watch`: the token goes to the entry rule.
+
+The authorities and extensions are dealbreakers whatever the model says: a token whose holders can be robbed is never worth a low rug score.
 
 @@starter
 #[derive(Debug, PartialEq)]
@@ -188,9 +194,21 @@ enum Decision {
     Watch,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Extension {
+    Metadata,
+    PermanentDelegate,
+    TransferFee { bps: u16, adjustable: bool },
+    TransferHook,
+    Pausable,
+    DefaultFrozen,
+    Unknown(u16),
+}
+
 struct Facts {
     mint_revoked: bool,
     freeze_revoked: bool,
+    extensions: Vec<Extension>,
 }
 
 fn decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision {
@@ -204,17 +222,49 @@ enum Decision {
     Watch,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Extension {
+    Metadata,
+    PermanentDelegate,
+    TransferFee { bps: u16, adjustable: bool },
+    TransferHook,
+    Pausable,
+    DefaultFrozen,
+    Unknown(u16),
+}
+
 struct Facts {
     mint_revoked: bool,
     freeze_revoked: bool,
+    extensions: Vec<Extension>,
+}
+
+/// Why an extension rules a token out, or None if the bot accepts it.
+fn extension_dealbreaker(extension: Extension) -> Option<&'static str> {
+    match extension {
+        Extension::Metadata => None,
+        Extension::PermanentDelegate => Some("permanent delegate"),
+        Extension::TransferFee { adjustable: true, .. } => Some("adjustable fee"),
+        Extension::TransferFee { bps, .. } if bps > 100 => Some("transfer fee"),
+        Extension::TransferFee { .. } => None,
+        Extension::TransferHook => Some("transfer hook"),
+        Extension::Pausable => Some("pausable"),
+        Extension::DefaultFrozen => Some("default frozen"),
+        Extension::Unknown(_) => Some("unknown extension"),
+    }
 }
 
 fn decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision {
     if !facts.mint_revoked {
-        Decision::Skip("mint authority")
-    } else if !facts.freeze_revoked {
-        Decision::Skip("freeze authority")
-    } else if rug_risk >= max_risk {
+        return Decision::Skip("mint authority");
+    }
+    if !facts.freeze_revoked {
+        return Decision::Skip("freeze authority");
+    }
+    if let Some(reason) = facts.extensions.iter().find_map(|&e| extension_dealbreaker(e)) {
+        return Decision::Skip(reason);
+    }
+    if rug_risk >= max_risk {
         Decision::Skip("rug risk")
     } else {
         Decision::Watch
@@ -222,28 +272,63 @@ fn decide(facts: &Facts, rug_risk: f64, max_risk: f64) -> Decision {
 }
 
 @@tests
-const SAFE: Facts = Facts { mint_revoked: true, freeze_revoked: true };
-
-/// A clean, low-risk token is watched
-#[test]
-fn watch() {
-    assert_eq!(decide(&SAFE, 0.1, 0.3), Decision::Watch);
+/// Authorities revoked, with the given extensions
+fn safe(extensions: &[Extension]) -> Facts {
+    Facts { mint_revoked: true, freeze_revoked: true, extensions: extensions.to_vec() }
 }
 
-/// Dealbreakers win over a low model score
+/// A clean, low-risk token is watched, with or without harmless extensions
 #[test]
-fn dealbreakers() {
-    assert_eq!(decide(&Facts { mint_revoked: false, freeze_revoked: false }, 0.0, 0.3), Decision::Skip("mint authority"));
-    assert_eq!(decide(&Facts { mint_revoked: true, freeze_revoked: false }, 0.0, 0.3), Decision::Skip("freeze authority"));
+fn watch() {
+    assert_eq!(decide(&safe(&[]), 0.1, 0.3), Decision::Watch);
+    let fixed_fee = Extension::TransferFee { bps: 100, adjustable: false };
+    assert_eq!(decide(&safe(&[Extension::Metadata, fixed_fee]), 0.1, 0.3), Decision::Watch);
+}
+
+/// The authorities come first, then the extensions, whatever the model says
+#[test]
+fn authorities_first() {
+    let delegate = vec![Extension::PermanentDelegate];
+    let no_mint = Facts { mint_revoked: false, freeze_revoked: false, extensions: delegate.clone() };
+    assert_eq!(decide(&no_mint, 0.0, 0.3), Decision::Skip("mint authority"));
+    let no_freeze = Facts { mint_revoked: true, freeze_revoked: false, extensions: delegate };
+    assert_eq!(decide(&no_freeze, 0.0, 0.3), Decision::Skip("freeze authority"));
+}
+
+/// Each dangerous extension has its own reason, even at zero rug risk
+#[test]
+fn each_extension() {
+    let cases = [
+        (Extension::PermanentDelegate, "permanent delegate"),
+        (Extension::TransferHook, "transfer hook"),
+        (Extension::Pausable, "pausable"),
+        (Extension::DefaultFrozen, "default frozen"),
+        (Extension::Unknown(31), "unknown extension"),
+        (Extension::TransferFee { bps: 0, adjustable: true }, "adjustable fee"),
+        (Extension::TransferFee { bps: 101, adjustable: false }, "transfer fee"),
+    ];
+    for (extension, reason) in cases {
+        assert_eq!(decide(&safe(&[extension]), 0.0, 0.3), Decision::Skip(reason), "{extension:?}");
+    }
+}
+
+/// The first dealbreaker in the list gives the reason
+#[test]
+fn first_in_order() {
+    let facts = safe(&[Extension::Metadata, Extension::Pausable, Extension::PermanentDelegate]);
+    assert_eq!(decide(&facts, 0.0, 0.3), Decision::Skip("pausable"));
 }
 
 /// The model's risk, at and above the limit
 #[test]
 fn risk() {
-    assert_eq!(decide(&SAFE, 0.3, 0.3), Decision::Skip("rug risk"));
-    assert_eq!(decide(&SAFE, 0.9, 0.3), Decision::Skip("rug risk"));
+    assert_eq!(decide(&safe(&[]), 0.3, 0.3), Decision::Skip("rug risk"));
+    assert_eq!(decide(&safe(&[Extension::Metadata]), 0.9, 0.3), Decision::Skip("rug risk"));
 }
 
 @@hint
-An `if / else if` chain, checking the dealbreakers before the model's risk.
+Check the two authorities first, then loop over `facts.extensions` and return as soon as one is a dealbreaker. A helper `fn extension_dealbreaker(e: Extension) -> Option<&'static str>` with one `match` keeps the loop short, and `iter().find_map(...)` finds the first `Some`.
+
+@@hint
+Match guards handle the fee: `Extension::TransferFee { adjustable: true, .. }` first, then `Extension::TransferFee { bps, .. } if bps > 100`, then any other fee is fine.
 :::
