@@ -6,7 +6,7 @@ kind: lesson
 language: rust
 ---
 
-MicroPython is wonderful for experiments. For products, most teams write firmware in C, and increasingly in Rust: it's as fast and small as C, without C's memory bugs, which cause the majority of security vulnerabilities in embedded devices.
+MicroPython is wonderful for experiments. For products, most teams write firmware in C, and increasingly in Rust: it's as fast and small as C, without C's memory-safety bugs (buffer overruns, use-after-free, data races), which are among the most common causes of security vulnerabilities in software of every kind, firmware included.
 
 ## std, alloc and core
 
@@ -14,11 +14,11 @@ Rust's standard library comes in three layers:
 
 | Crate | Needs | Gives you |
 | --- | --- | --- |
-| `core` | nothing at all | primitive types, `Option`, `Result`, iterators, slices, `str`, traits, formatting machinery, atomics |
+| `core` | nothing at all | primitive types, `Option`, `Result`, iterators, slices, `str`, traits, formatting machinery, atomics (load and store on every target; compare-and-swap operations such as `fetch_add` only on cores that support them, which the RP2040's Cortex-M0+ doesn't) |
 | `alloc` | a heap allocator | `Vec`, `String`, `Box`, `Rc`, `BTreeMap` |
 | `std` | an operating system | files, threads, networking, `HashMap`, `println!`, time |
 
-A microcontroller has no operating system, so firmware starts with `#![no_std]`: only `core` is available. That still includes most of what you've used in Phases 10 and 11: structs, enums, traits, generics, iterators, `match`, `Option`, `Result`, slices and arrays. What's missing is anything that needs a heap or an OS. Many programs also skip `alloc` entirely, so memory use is fixed and known when you compile.
+A microcontroller has no operating system, so firmware starts with `#![no_std]`: only `core` is available. That still includes most of what you've used in Phases 10 and 11: structs, enums, traits, generics, iterators, `match`, `Option`, `Result`, slices and arrays. What's missing is anything that needs a heap or an OS. Many programs also skip `alloc` entirely, so their static memory use is fixed and known when you compile. The one thing that still grows at run time is the **stack**, which a section below comes back to.
 
 ## A complete bare-metal program
 
@@ -53,7 +53,7 @@ fn main() -> ! {                 // `!` means "never returns"
 
     let sio = hal::Sio::new(pac.SIO);
     let pins = hal::gpio::Pins::new(pac.IO_BANK0, pac.PADS_BANK0, sio.gpio_bank0, &mut pac.RESETS);
-    let mut led = pins.gpio25.into_push_pull_output();
+    let mut led = pins.gpio25.into_push_pull_output(); // the LED on a Pico (not on a Pico W)
 
     loop {
         led.set_high().unwrap();
@@ -64,7 +64,7 @@ fn main() -> ! {                 // `!` means "never returns"
 }
 ```
 
-More setup than MicroPython's three lines, but every step is explicit: configure the clocks, take ownership of the GPIO bank, turn pin 25 into an output, loop forever. Next lesson explains `Peripherals::take()` and `into_push_pull_output()`, which are where Rust's type system starts protecting your hardware.
+More setup than MicroPython's three lines, but every step is explicit: configure the clocks, take ownership of the GPIO bank, turn pin 25 into an output, loop forever. This matches the `rp2040-hal` (0.12) examples for a Pico. On a Pico W or Pico 2 W the LED is wired to the wireless chip, not GPIO 25, so wire an LED to another pin instead; on a Pico 2, use the `rp235x-hal` crate and its examples, as the table in [What is an embedded system?](/learn/embedded-systems/what-is-an-embedded-system) shows. The next lesson explains `Peripherals::take()` and `into_push_pull_output()`, which are where Rust's type system starts protecting your hardware.
 
 ## The toolchain
 
@@ -93,7 +93,7 @@ target = "thumbv6m-none-eabi"
 runner = "probe-rs run --chip RP2040"
 ```
 
-- `memory.x` tells the linker where flash and RAM are on this chip:
+- `memory.x` tells the linker where flash and RAM are on this chip (these values are the RP2040's):
 
 ```text
 MEMORY {
@@ -103,7 +103,7 @@ MEMORY {
 }
 ```
 
-Without a debug probe, you can convert the build to a `.uf2` file with `elf2uf2-rs` and drag it onto the Pico's USB drive (hold BOOTSEL while plugging it in). A probe (like the $12 Raspberry Pi Debug Probe, or a second Pico running debug firmware) is worth it: `cargo run` flashes in seconds, and **defmt** sends efficient log messages back to your terminal:
+Without a debug probe, you can convert the build to a `.uf2` file with `elf2uf2-rs` and drag it onto the Pico's USB drive (hold BOOTSEL while plugging it in). Raspberry Pi's own `picotool` does the same from the command line (`picotool load -x firmware.uf2` loads and runs it), and `picotool info` shows what's already on a board. A probe (like the $12 Raspberry Pi Debug Probe, or a second Pico running debug firmware) is worth it: `cargo run` flashes in seconds, and **defmt** sends efficient log messages back to your terminal:
 
 ```rust static
 defmt::info!("temperature = {} °C, battery = {=u16} mV", temp, millivolts);
@@ -155,7 +155,42 @@ fn main() {
 
 (The `main` and `println!` are only there so you can run it here. In firmware, the struct is unchanged.)
 
-Memory use is fixed and visible: `size_of` tells you exactly how many bytes, and the compiler can report the total RAM your firmware needs. There's no way to run out of heap at 3 a.m. after a week of uptime, a classic failure in long-running devices.
+Memory use is fixed and visible: `size_of` tells you exactly how many bytes, and `cargo size` reports the total your statics need. There's no way to run out of heap, or fragment it, at 3 a.m. after a week of uptime, a classic failure in long-running devices. The stack still needs measuring, as the next sections explain.
+
+## From reset to `main`
+
+When the chip comes out of reset, nothing has set up memory for your program. The steps in between are worth knowing, because that's where the strangest start-up bugs live:
+
+1. The RP2040's boot ROM runs, then the 256-byte second-stage loader (`BOOT2` above) sets up the external flash so code can run from it.
+2. The CPU reads the **vector table** at the start of your program: its first word is the initial stack pointer (the top of RAM), its second the address of the **reset handler**, and the rest are the addresses of exception and interrupt handlers.
+3. The reset handler, supplied by the `cortex-m-rt` crate, zeroes the **`.bss`** section (statics that start at zero) and copies the **`.data`** section (statics with other initial values) from flash into RAM.
+4. Only then does it call your `#[entry]` function.
+
+`cargo size` (from `cargo-binutils`) shows how big each section is: `cargo size --release -- -A` lists `.text` (code) and `.rodata` (constants) in flash, and `.data` and `.bss` in RAM. Watch those numbers in code review: they're your firmware's fixed memory budget.
+
+## The stack, and what happens when it overflows
+
+Everything that isn't static (local variables, function arguments, return addresses) lives on the **stack**. The linker places the statics at the bottom of RAM and starts the stack at the top, growing down towards them. Nothing stops it there: a deep recursion or a large local array can grow the stack **into** `.bss` and `.data`, silently overwriting your statics, with no panic and no error. The symptom is a variable that changes by itself, far from the code that caused it.
+
+Two defences:
+
+- **`flip-link`**, a linker wrapper from the Knurling project, swaps the layout: the stack goes at the bottom of RAM, below the statics, so an overflow runs off the end of RAM and causes an immediate hard fault instead of corruption. Templates such as `rp2040-project-template` use it.
+- **Measure**: `cortex-m-rt`'s `paint-stack` feature fills unused RAM with a known value at start-up; after running your worst cases, the part still painted is stack you never used. Keep a healthy margin. (On the RP2350's Cortex-M33, the `MSPLIM` register can also make the hardware trap an overflow.)
+
+## Overflow, panics and release builds
+
+Two settings decide what happens when firmware meets a bug.
+
+**Integer overflow.** A debug build panics on overflow; a **release** build, which is what you ship, wraps silently by default. For firmware that's often the wrong default: a wrapped counter or sensor value is wrong data that looks plausible. You can keep the checks in release builds, at a small cost in speed and size:
+
+```toml
+[profile.release]
+overflow-checks = true
+```
+
+Either way, write the arithmetic you mean: `wrapping_add` where wrapping is intended (timers, sequence numbers), `checked_add` or `saturating_add` where it isn't. [Reliable firmware](/learn/embedded-systems/reliable-firmware) comes back to this.
+
+**The panic handler.** A `#![no_std]` program must say what a panic does, by linking exactly one panic-handler crate: `panic-halt` stops in a loop (simple, and the watchdog will eventually reset the chip); `panic-probe` reports the panic message to your terminal over the debug probe, which is what you want while developing; `panic-reset` resets the chip at once. Production firmware usually records where the panic happened somewhere that survives the reset, then resets.
 
 ## Practice
 
@@ -284,7 +319,23 @@ fn empty() {
 
 ? Why avoid a heap in long-running firmware?
 - [ ] Heaps are slow to read
-- [x] Memory use stays fixed and known at compile time, so it can't run out or fragment after days of uptime
+- [x] Static memory use stays fixed and known at compile time, so it can't run out or fragment after days of uptime
 - [ ] The borrow checker doesn't work with a heap
-> Static allocation makes worst-case memory use provable.
+> Static allocation makes worst-case memory use for data provable. The stack is the remaining unknown: measure it.
+
+? A static counter in your firmware occasionally changes value when nothing writes to it, always while a deeply nested function runs. What do you suspect?
+- [ ] A compiler bug
+- [x] The stack has grown down into the static variables; link with `flip-link` so an overflow faults, then reduce the stack use
+- [ ] The counter needs to be `volatile`
+> In the default layout the stack grows towards `.bss` and `.data` with nothing in between. Silent corruption of statics is the signature.
+
+? Your firmware is tested in debug builds and shipped as a release build. What changes about `a + b` overflowing?
+- [ ] Nothing
+- [x] Debug builds panic; release builds wrap silently unless `overflow-checks = true` is set in the release profile
+- [ ] Release builds saturate at the maximum value
+> Say what you mean with `wrapping_add`, `checked_add` or `saturating_add`, and consider keeping overflow checks on in release.
 :::
+
+## What's next
+
+[Registers, HALs and portable drivers](/learn/embedded-systems/registers-hals-and-drivers) climbs from raw registers to the layered crates that make embedded Rust portable and testable on your laptop.

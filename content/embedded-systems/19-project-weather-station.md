@@ -22,6 +22,9 @@ Requirements:
 4. The button silences the buzzer for the current alarm (the LED stays on).
 5. Log every reading over UART as a CSV line with a checksum.
 6. Feed the watchdog; blink a heartbeat LED.
+7. Survive a sensor failure. If the temperature sensor can't be read (unplugged, a broken wire, a bus fault), keep running: log the line with `ERR` in place of the temperature, leave the smoothed value and the alarm as they were, keep the heartbeat and watchdog going, and carry on normally when the sensor comes back.
+
+The last requirement is the one that separates a demo from a product. A weather station that crashes when a connector works loose, one lesson after "timeouts everywhere", is a common first version; [Finding hardware faults](/learn/embedded-systems/finding-hardware-faults) showed how the simulator can break a sensor on purpose, and the tests here use that.
 
 Professional firmware is split into layers you can test separately: **drivers** (talk to hardware), **logic** (pure functions and small classes) and the **main loop** (wiring them together). The steps follow those layers. Each exercise is self-contained, so the classes from earlier steps are repeated where they're needed.
 
@@ -102,7 +105,7 @@ Write the pure logic (no hardware):
 
 - `Ema(alpha)` with `update(x)` (the first value is used as-is).
 - `Alarm(on_above=30.0, off_below=28.0)` with `update(temperature)` returning whether the alarm is active (hysteresis), and `silence()`, which mutes the buzzer **until the alarm clears**. Add a property-like method `buzzer_on()` that's true when the alarm is active and not silenced. When the alarm clears, the silence is forgotten, so the next alarm sounds again.
-- `log_line(t_ms, temperature, light)` returning a string like `"12000,21.50,63.2*4F\n"`: time, temperature with 2 decimals, light with 1 decimal, then `*` and the XOR of every character before the `*`, as two uppercase hex digits.
+- `log_line(t_ms, temperature, light)` returning a string like `"12000,21.50,63.2*4F\n"`: time, temperature with 2 decimals, light with 1 decimal, then `*` and the XOR of every character before the `*`, as two uppercase hex digits. If `temperature` is `None` (the sensor failed), write `ERR` in its place: `"12000,ERR,63.2*..\n"`.
 
 @@starter
 class Ema:
@@ -165,7 +168,8 @@ class Alarm:
 
 
 def log_line(t_ms, temperature, light):
-    body = f"{t_ms},{temperature:.2f},{light:.1f}"
+    shown = "ERR" if temperature is None else f"{temperature:.2f}"
+    body = f"{t_ms},{shown},{light:.1f}"
     checksum = 0
     for ch in body:
         checksum ^= ord(ch)
@@ -211,6 +215,16 @@ def test_log_line():
         expected ^= ord(ch)
     assert rest == f"{expected:02X}\n"
 
+def test_log_line_error():
+    """A failed reading is logged as ERR, with a valid checksum"""
+    line = log_line(7000, None, 60.6)
+    body, rest = line.split("*")
+    assert body == "7000,ERR,60.6"
+    expected = 0
+    for ch in body:
+        expected ^= ord(ch)
+    assert rest == f"{expected:02X}\n"
+
 @@hint
 `Alarm` needs two flags: `active` and `silenced`. Clear `silenced` whenever the alarm turns off, and only allow `silence()` to set it while the alarm is active.
 
@@ -228,10 +242,11 @@ Complete `run(duration_ms)`, the firmware's main loop. The drivers and logic fro
 1. read the temperature and light; smooth the temperature with `Ema(0.3)`
 2. update the alarm with the **smoothed** temperature; set the red LED (GP15) to whether the alarm is active, and the buzzer (GP18) to `alarm.buzzer_on()`
 3. write `log_line(now_ms, smoothed, light)` to UART 0
+4. if reading the temperature raises `OSError`, skip steps 1 and 2 for the temperature (the filter and the alarm keep their state) and log `log_line(now_ms, None, light)` instead
 
 Also: toggle the heartbeat LED (GP25) each second, call `alarm.silence()` when the button on GP14 (pull-up) is pressed (use an interrupt), and feed a `WDT(timeout=2000)` every loop iteration. Sleep at most 10 ms at a time.
 
-The starter sets up a simulated world: the room heats up to 35 °C and cools again, and someone presses the button.
+The starter sets up a simulated world: the room heats up to 35 °C and cools again, someone presses the button, and the temperature sensor stops answering for three and a half seconds.
 
 @@starter
 from machine import ADC, I2C, Pin, Timer, UART, WDT
@@ -287,7 +302,8 @@ class Alarm:
 
 
 def log_line(t_ms, temperature, light):
-    body = f"{t_ms},{temperature:.2f},{light:.1f}"
+    shown = "ERR" if temperature is None else f"{temperature:.2f}"
+    body = f"{t_ms},{shown},{light:.1f}"
     cs = 0
     for ch in body:
         cs ^= ord(ch)
@@ -301,6 +317,7 @@ def room_temperature(t):          # t in seconds: heats to 35 °C at t = 20 s, b
 pico_sim.set_temperature(room_temperature)
 pico_sim.set_adc(26, 2.0)
 pico_sim.press(14, at_ms=21_500, hold_ms=200)
+pico_sim.i2c_fault(0x48, "nack", at_ms=5_000, until_ms=8_500)   # the sensor's connector works loose
 # --------------------------------------------
 
 
@@ -364,7 +381,8 @@ class Alarm:
 
 
 def log_line(t_ms, temperature, light):
-    body = f"{t_ms},{temperature:.2f},{light:.1f}"
+    shown = "ERR" if temperature is None else f"{temperature:.2f}"
+    body = f"{t_ms},{shown},{light:.1f}"
     cs = 0
     for ch in body:
         cs ^= ord(ch)
@@ -378,6 +396,7 @@ def room_temperature(t):          # t in seconds: heats to 35 °C at t = 20 s, b
 pico_sim.set_temperature(room_temperature)
 pico_sim.set_adc(26, 2.0)
 pico_sim.press(14, at_ms=21_500, hold_ms=200)
+pico_sim.i2c_fault(0x48, "nack", at_ms=5_000, until_ms=8_500)   # the sensor's connector works loose
 # --------------------------------------------
 
 
@@ -406,11 +425,18 @@ def run(duration_ms):
     while time.ticks_diff(time.ticks_ms(), start) < duration_ms:
         if state["due"]:
             state["due"] = False
-            smoothed = smoother.update(thermometer.read())
             light = light_sensor.read_percent()
-            red.value(alarm.update(smoothed))
+            try:
+                celsius = thermometer.read()
+            except OSError:
+                celsius = None                      # sensor missing: log it, keep everything else going
+            if celsius is None:
+                uart.write(log_line(time.ticks_ms(), None, light))
+            else:
+                smoothed = smoother.update(celsius)
+                red.value(alarm.update(smoothed))
+                uart.write(log_line(time.ticks_ms(), smoothed, light))
             heartbeat.toggle()
-            uart.write(log_line(time.ticks_ms(), smoothed, light))
         buzzer.value(alarm.buzzer_on())
         wdt.feed()
         time.sleep_ms(10)
@@ -455,8 +481,21 @@ def test_button_silences():
 def test_heartbeat():
     """The heartbeat LED blinks each second"""
     assert len(pico_sim.history(25)) >= 40
+
+def test_sensor_failure():
+    """While the sensor is missing, lines say ERR; before and after, they're readings"""
+    errors, readings = [], []
+    for line in lines():
+        t, temp = line.split(",")[:2]
+        (errors if temp == "ERR" else readings).append(int(t))
+    assert 3 <= len(errors) <= 4, f"{len(errors)} ERR lines; expected one per second from 5 s to 8.5 s"
+    assert all(5_000 <= t <= 8_600 for t in errors), f"ERR lines at {errors}"
+    assert any(t > 8_600 for t in readings), "readings should resume when the sensor is back"
 @@hint
 Set up the hardware at the start of `run`. A `Timer(period=1000, ...)` whose callback only sets a flag is the cleanest way to sample once a second; the main loop checks the flag.
+
+@@hint
+Wrap only the sensor read in `try:`/`except OSError:`. A broad `except` around the whole loop body would also hide your own bugs, and skipping the rest of the second would stop the heartbeat and the log.
 
 @@hint
 Interrupt handlers can't reassign a local variable of `run`, but they can change a mutable object: `state = {"due": False}` and `state["due"] = True` in the callback. Update the buzzer and feed the watchdog on every loop pass, not just once a second, so the button takes effect immediately.
@@ -471,6 +510,6 @@ Interrupt handlers can't reassign a local variable of `run`, but they can change
 
 :::tip Extend it
 - Store the last 24 hours of hourly averages in a ring buffer and show min/max on a small SSD1306 OLED (I2C).
-- Use the Pico W's Wi-Fi to send readings to the FastAPI service from Phase 8.
+- Use the Pico W's Wi-Fi to publish readings over MQTT, with a last will and store-and-forward while offline ([Connected devices](/learn/embedded-systems/connected-devices)), or post them to the FastAPI service from Phase 8.
 - Port the logic layer to Rust with Embassy: the `Alarm` and `Ema` classes become a struct and a state machine you can unit test with `cargo test`.
 :::
