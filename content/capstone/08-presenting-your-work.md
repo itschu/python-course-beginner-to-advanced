@@ -22,10 +22,14 @@ Two or three deep projects beat ten tutorial copies. Reviewers look for signs of
 
 This course has given you several projects that already fit:
 
-- **Value-bet finder** (Phase 6 and this capstone): pipeline, goal model, blend, walk-forward backtest, luck test, monitoring.
-- **FX direction classifier** (Phase 6): an honest *negative* result is impressive. "I tested it properly and found no edge" shows more maturity than a suspicious win.
-- **Prediction API** (Phase 8, `backend/`): FastAPI, a database, authentication, tests and Docker.
+- **A business capstone** ([Capstone, business track: fraud, demand or support](/learn/capstone/capstone-business-track)): a baseline, an honest split, costs in money, an API, monitoring and a model card. The closest thing here to a day's work as an ML engineer.
+- **Value-bet finder** (Phase 6 and this capstone): pipeline, goal model, blend, weekly walk-forward replay, luck test, monitoring, and an honest negative result on the test season. "I tested it properly and found no edge" shows more maturity than a suspicious win.
+- **Prediction API** (Phase 8, `backend/`): FastAPI, a database, authentication, tests, observability and Docker.
+- **Support assistant** (Phase 9): tools with permissions, prompt-injection defences, and an evaluation set that gates releases.
 - **Image classifier** (Phase 7): transfer learning, with an error analysis.
+- **Rust and embedded work** (Phases 11 to 14): the network key-value store, a model ported to Rust with proof it matches, the weather station, and the gesture recogniser running in firmware.
+
+Pick two or three that point at the job you want: a business capstone and the API for ML engineering, the support assistant for LLM roles, the Rust and device projects for embedded and edge AI.
 
 One original project on a topic you know well (a sport, a market, your job) is worth more than all the generic ones. Your own interest shows, and you'll ask better questions of the data.
 
@@ -39,39 +43,42 @@ A reviewer spends about thirty seconds on your README before deciding whether to
 Predicts match outcomes with a time-weighted Poisson goal model blended with
 the betting market, and flags bets with positive expected value.
 
-## Results (2024-25 season, walk-forward, rules fixed in advance)
+## Results (2025-26 test season, weekly walk-forward, used once)
 
 | Model | Log loss | vs market (95% CI) |
 | --- | --- | --- |
-| Blend 0.4/0.6 | 1.0380 | -0.0014 (-0.0097 to +0.0071) |
-| Market | 1.0394 | baseline |
-| Goal model | 1.0507 | +0.0112 (-0.0102 to +0.0333) |
+| Market (margin removed) | 1.0535 | baseline |
+| Blend 0.4/0.6 | 1.0562 | +0.0027 (-0.0047 to +0.0099) |
+| Goal model | 1.0701 | +0.0165 (-0.0019 to +0.0350) |
 
 ![Log loss compared with the market](docs/results.png)
 
-The blend is slightly better than the market, but one season can't confirm it.
-Value bets: 179 bets, ROI +4%; about 1 in 6 no-edge bettors would do as well.
+No edge on the test season. The blend was slightly worse than the market alone,
+and the value bets lost: 138 bets, ROI -7.8% (95% CI about -29% to +14%);
+61% of no-edge bettors would have done at least as well. The weight and betting
+rules were chosen on 2023-24 and 2024-25, where the same rules made +6.5%.
 
 ## Quick start
 
     uv sync
-    uv run python -m pipeline.run --season 2024-25
+    uv run python -m pipeline.run --season 2025-26
     uv run pytest
 
 ## How it works
 Data → validation → weekly refit → blend → value-bet rules → report. (Diagram.)
 
 ## Evaluation
-Walk-forward with weekly refits; no tuning on the test season; paired bootstrap CIs.
+Walk-forward with weekly refits. 2023-24 and 2024-25 were used to make choices;
+2025-26 was held back and run once. Paired bootstrap CIs over matches.
 
 ## Limitations
-One synthetic league; two seasons; average odds, not the best available prices.
+One synthetic league; one test season; average odds, not the best available prices.
 
 ## Project structure
 pipeline/  model/  api/  tests/  notebooks/  docs/
 ```
 
-Notice what it does: says what the project is in two lines, shows the numbers with a baseline and uncertainty, admits what isn't proven, and tells the reader how to run it in three commands.
+Notice what it does: says what the project is in two lines, shows the numbers with a baseline and uncertainty, says which data was used to make choices and which was held back, reports a negative result plainly, and tells the reader how to run it in three commands. A README that says "no edge" and shows exactly why is a stronger portfolio piece than one that claims a profit nobody can check.
 
 ## Report results honestly
 
@@ -80,8 +87,8 @@ How you phrase a result matters as much as the number itself:
 | Instead of | Write |
 | --- | --- |
 | "The model is 97% accurate" | "97% accurate, against 96% for always predicting the majority class" |
-| "My model beats the bookies" | "Log loss 1.0380 vs the market's 1.0394; the 95% interval for the difference includes zero" |
-| "+4% ROI" | "+4% ROI over 179 bets; a luck test says 1 in 6 no-edge bettors would do as well" |
+| "My model beats the bookies" | "Log loss 1.0562 vs the market's 1.0535 on a held-back season; the 95% interval for the difference includes zero" |
+| "+6.5% ROI" | "+6.5% ROI over 187 bets on a season used to choose the rules; −7.8% over 138 bets on the held-back season" |
 | "Tuned to 0.81 AUC" | "0.81 AUC on a test set used once, after tuning on a separate validation set" |
 | (silence about failures) | "Adding xG features didn't help (log loss unchanged), so they were dropped" |
 
@@ -89,17 +96,15 @@ Always give three things: a **baseline**, the **uncertainty**, and **how the tes
 
 ## One honest chart
 
-A results chart should show uncertainty and a reference line. This cell compares three forecasts for 2024-25 with the market, using the paired bootstrap from [Capstone, part 2: operating the system](/learn/capstone/capstone-operating-the-system). To keep it fast, it uses the stored predictions from Phase 6, which were refit monthly, so the numbers differ a little from the weekly refits in part 1:
+A results chart should show uncertainty and a reference line. This cell compares three forecasts for the 2025-26 test season with the market, using the paired bootstrap from [Capstone, part 2: operating the system](/learn/capstone/capstone-operating-the-system). To keep it fast, it uses the stored predictions from Phase 6, which were refit monthly, so the numbers differ a little from the weekly refits in part 1:
 
 ```python
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-preds = pd.read_csv("data/poisson_predictions.csv")
-test = preds[preds["Season"] == "2024-25"].reset_index(drop=True)
-matches = pd.read_csv("data/matches.csv")
-train = matches[matches["Season"] < "2024-25"]
+test = pd.read_csv("data/poisson_predictions_2025_26.csv")        # the test season
+train = pd.read_csv("data/matches.csv")                            # every earlier season
 
 odds = test[["AvgA", "AvgD", "AvgH"]].to_numpy()
 market = (1 / odds) / (1 / odds).sum(axis=1, keepdims=True)
@@ -131,12 +136,12 @@ ax.errorbar(centres, range(len(names)), xerr=[centres - lows, highs - centres], 
 ax.axvline(0, color="grey", ls="--")
 ax.set_yticks(range(len(names)), names)
 ax.set_xlabel("log loss minus the market's (negative = better than the market)")
-ax.set_title("2024-25, 380 matches, 95% bootstrap intervals")
+ax.set_title("2025-26, 380 matches, 95% bootstrap intervals")
 fig.tight_layout()
 plt.show()
 ```
 
-Look at the base rates. A forecast that knows nothing about the teams is 0.015 worse than the market, and even that interval includes zero. **One season is not much evidence.** That's why serious claims pool many seasons or leagues, and why the README above says "can't confirm" rather than "beats the market".
+Look at the base rates. A forecast that knows nothing about the teams, just the share of home wins, draws and away wins in earlier seasons, is 0.016 worse than the market, and even that interval includes zero. On this season the goal model did no better than the base rates. **One season is not much evidence**, in either direction. That's why serious claims pool many seasons or leagues, and why the README above says "no edge on the test season" rather than either "beats the market" or "the model is useless".
 
 ## Model cards
 
@@ -155,16 +160,19 @@ input to a value-bet finder. Predictions are made the evening before matchday.
 
 ## Training data
 Results from the course's synthetic league, 2022-23 onwards, refit weekly with
-time decay (half-life about 170 days).
+time decay (half-life about 170 days). 2023-24 and 2024-25 were used to choose
+settings.
 
 ## Evaluation
-Walk-forward on 2024-25: log loss 1.0507 alone, 1.0380 blended with the market
-(market 1.0394). Calibration plot in docs/calibration.png.
+Weekly walk-forward on the held-back 2025-26 season: log loss 1.0701 alone, 1.0562
+blended with the market (market 1.0535). Not better than the market on this season.
+Calibration plot in docs/calibration.png.
 
 ## Limitations
 - Knows nothing about injuries, transfers or managers
 - New teams have no history until they've played a few matches
-- One season of test data; differences from the market are within noise
+- One test season; differences from the market are within noise
+- Not evidence that betting with it would make money
 ```
 
 Write one for every model you publish, even a small one. It's quick, and it shows you know where your model shouldn't be trusted.
@@ -189,13 +197,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2      # pinned to an exact release: this action has no moving v10 tag
+      - run: uv sync --locked                  # fail if uv.lock is out of date
       - run: uv run pytest
 ```
 
-A green "tests passing" badge on a README tells a reviewer a lot in one glance.
+A green "tests passing" badge on a README tells a reviewer a lot in one glance. These action versions were current in December 2026; check for newer major versions when you start a project, and update them deliberately. [Shipping models safely](/learn/capstone/shipping-models-safely) extends this workflow with a model gate and a container build.
 
 ## A one-page report template
 
@@ -326,7 +334,7 @@ META = {
     "name": "goal-model", "version": 3,
     "intended_use": "Pre-match outcome probabilities.",
     "training_data": "Synthetic league, 2022-23 onwards.",
-    "evaluation": "Walk-forward log loss 1.0507 on 2024-25.",
+    "evaluation": "Weekly walk-forward log loss 1.0701 on 2025-26.",
     "limitations": ["No injury data", "One test season"],
 }
 
@@ -337,7 +345,7 @@ def test_structure():
     """Title and sections, in order"""
     card = model_card(META)
     assert headings(card) == ["# Model card: goal-model v3", "## Intended use", "## Training data", "## Evaluation", "## Limitations"]
-    assert "Walk-forward log loss 1.0507 on 2024-25." in card.split("\n")
+    assert "Weekly walk-forward log loss 1.0701 on 2025-26." in card.split("\n")
     assert card.split("\n")[-2:] == ["- No injury data", "- One test season"]
 
 def test_out_of_scope():

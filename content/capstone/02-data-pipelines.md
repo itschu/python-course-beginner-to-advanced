@@ -164,8 +164,8 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt
@@ -174,7 +174,84 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
 ```
 
-Whatever runs it, keep each step idempotent and separately runnable, so a failed step can be retried without redoing everything.
+(With uv instead of pip, replace the second and third steps with `astral-sh/setup-uv@v10.4.2` and `uv sync --locked`, as in [Presenting your work: portfolio, README and model card](/learn/capstone/presenting-your-work). These versions were current in December 2026.) Two things about schedules catch people out: a scheduled run can start late, or occasionally be skipped, when GitHub is busy, so the pipeline must cope with a missing week; and GitHub disables scheduled workflows in a public repository after 60 days with no activity in it. A pipeline that silently stopped running is exactly what the freshness check in [Capstone, part 2: operating the system](/learn/capstone/capstone-operating-the-system) is for.
+
+Whatever runs it, keep each step idempotent and separately runnable, so a failed step can be retried without redoing everything. An orchestrator makes that explicit. In Prefect, for example, each step is a task with its own retries, and the flow is ordinary Python (static here: run it locally with `pip install prefect`):
+
+```python static
+from prefect import flow, task
+
+@task(retries=3, retry_delay_seconds=300)          # a flaky download is retried, not the whole flow
+def ingest(week: str) -> str: ...
+
+@task
+def validate_and_load(path: str) -> int: ...
+
+@task
+def retrain_and_predict(rows_loaded: int) -> None: ...
+
+@flow(log_prints=True)
+def weekly(week: str):
+    retrain_and_predict(validate_and_load(ingest(week)))
+
+if __name__ == "__main__":
+    weekly("2025-W33")
+```
+
+Dagster and Airflow express the same graph differently (Dagster around the data assets each step produces, Airflow around tasks in a DAG). The habits are the same: small idempotent steps, each with an input it can name (a week, a date), so any step can be rerun for any period.
+
+## Late data, corrections and backfills
+
+Real feeds don't arrive tidily. A result is corrected two days later; a week's file is missing and turns up the following week; you change a cleaning rule and need to rebuild a year of tables. Three ideas handle all of these:
+
+- **Partition by the period the data is about**, not the day it arrived: one folder per match week, per day of transactions, per month of invoices.
+- **Write a partition by replacing it whole.** Loading week 33 deletes whatever was in week 33 and writes the new batch. Run it twice, same result; run it with a corrected file, the correction wins. That's idempotence for files, the equivalent of the upsert above.
+- **A backfill is the same job run for past partitions**, in order, with the same code. If your pipeline can't be pointed at a past week, it can't be backfilled, and every rule change becomes a manual repair.
+
+[Data bigger than memory](/learn/data-analysis/larger-than-memory-data) introduced Parquet and DuckDB; they're a natural fit for a pipeline's storage layer, because each partition is a file and DuckDB can query them all as one table. This cell loads the first five weeks of 2025-26 as weekly Parquet partitions, receives a corrected week 2, then rebuilds everything as a backfill. (The first run downloads pyarrow and DuckDB, about 19 MB together, so it can take a little while in the browser.)
+
+```python
+import shutil
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+ROOT = Path("lake/matches")
+shutil.rmtree(ROOT, ignore_errors=True)
+
+def write_week(batch: pd.DataFrame, week: str):
+    """Replace one week's partition whole: idempotent, and a corrected file simply wins."""
+    folder = ROOT / f"week={week}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    batch.to_parquet(folder / "part-0.parquet", index=False)
+
+def summary():
+    return duckdb.sql(f"""
+        SELECT week, COUNT(*) AS matches, CAST(SUM(FTHG + FTAG) AS INTEGER) AS goals
+        FROM read_parquet('{ROOT}/*/*.parquet', hive_partitioning = true)
+        GROUP BY week ORDER BY week""").df()
+
+season = pd.read_csv("data/matches_2025_26.csv", parse_dates=["Date"])
+season["week"] = season["Date"].dt.strftime("%G-W%V")              # ISO week, e.g. 2025-W33
+weeks = sorted(season["week"].unique())[:5]
+for week in weeks:
+    write_week(season[season["week"] == week].drop(columns="week"), week)
+write_week(season[season["week"] == weeks[2]].drop(columns="week"), weeks[2])    # a retry: nothing changes
+print(summary(), "\n")
+
+corrected = season[season["week"] == weeks[1]].drop(columns="week").copy()
+corrected.loc[corrected.index[0], ["FTHG", "FTR"]] = [corrected["FTAG"].iloc[0] + 1, "H"]   # the feed fixes a score
+write_week(corrected, weeks[1])
+print("after the correction to", weeks[1], "\n", summary(), "\n")
+
+for week in weeks:                                                    # a backfill: same code, past partitions
+    write_week(season[season["week"] == week].drop(columns="week"), week)
+print("files on disk:", sorted(p.parent.name for p in ROOT.glob("*/*.parquet")))
+```
+
+The retry of week 3 changed nothing, the correction replaced week 2's goals without touching any other week, and the backfill rewrote every partition from the source, which is how you'd apply a new cleaning rule to history. In production the folders would live in object storage (S3, Google Cloud Storage, Azure Blob), and table formats such as Delta Lake and Apache Iceberg add atomic replacement and history on top of the same idea.
 
 ## Practice
 
