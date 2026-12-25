@@ -339,4 +339,81 @@ export const datasets: Dataset[] = [
     columns: "article_id, title, topic, audience, source, valid_from, valid_to, text",
     synthetic: true,
   },
+  /*
+   * Phase 14 (Edge AI) datasets, made by scripts/generate_edge_datasets.py (seeded: reruns are byte-identical).
+   *
+   * PUMP VIBRATION: eight centrifugal pumps at a water-treatment works; 4-pole motors (~1,480 rpm), 6-vane
+   * impellers, 6205-size ball bearings (9 balls, 7.94 mm, pitch 39.04 mm: BPFO 3.585 x and BPFI 5.415 x shaft speed).
+   * vibration_pumps.csv (8 rows): pump, fault (none | imbalance | misalignment | outer_race | inner_race),
+   *   onset_day (simulator truth, blank if none), end_day, end_reason, vanes, bearing_balls, ball_diameter_mm,
+   *   pitch_diameter_mm. Truth: P01-P04 healthy to day 120; P05 imbalance 38->96; P06 misalignment 30->104;
+   *   P07 outer race 52->101 (failed); P08 inner race 61->109 (failed).
+   * vibration_trend.csv (5,340 rows): one row per 1-second capture (4,096 Hz) every 4 hours (hour 0, 4, ..., 20) until
+   *   end_day: pump, day, hour, speed_rpm, rms_g, peak_g, crest, kurtosis, vel_rms_mm_s (10 Hz-1 kHz), a1x_g, a2x_g,
+   *   a3x_g (Hann-windowed order amplitudes, max within +-2 bins), env_bpfo_g, env_bpfi_g (envelope spectrum, band
+   *   900-1700 Hz), snapshot (id in vibration_snapshots.csv, else blank). Built in: daytime load raises levels ~20%;
+   *   ~1.2% of captures contain a knock (kurtosis in the hundreds); P03's sensor re-mounted on day 70 (+35% on every
+   *   level, no fault).
+   * vibration_snapshots.csv (98,304 rows): snapshot (0-23, 3 per pump; 7 is P03 after the re-mount), accel_mg
+   *   (integer milli-g, 4,096 samples per snapshot in time order).
+   *
+   * GESTURES WITH PEOPLE (gestures.csv is unchanged; it has no person structure to recover):
+   * gestures_people.csv (18,400 rows = 460 windows x 40): person (p01-p10), session (1-2), window, gesture
+   *   (idle | wave | shake | circle), activity (rest | typing | walking for idle, else the gesture), t_ms, ax, ay, az
+   *   (g). Per-person wrist posture per activity, speed, size and noise: random split ~0.97 vs person split ~0.95 on
+   *   the 5 integer features; adding axis means gives ~0.98 vs ~0.78. A gestures.csv model reads every walking
+   *   window as wave.
+   * gesture_stream.csv (36,000 rows): wearer (p11, p12), t_ms, ax, ay, az as raw int16 counts (16,384 per g) at
+   *   25 Hz, 12 minutes each: a warehouse shift in shadow mode, sensor DLPF left at 260 Hz.
+   * gesture_stream_labels.csv: wearer, start_ms (inclusive), end_ms (exclusive), activity (rest | typing | walking |
+   *   tool | wave | shake | circle). "tool" = a power screwdriver at 18-23 Hz, aliased to 2-7 Hz.
+   */
+  {
+    file: "vibration_pumps.csv",
+    title: "Pump fleet: faults and bearing geometry",
+    description:
+      "Eight water-treatment pumps: which developed a fault (imbalance, misalignment, outer- or inner-race bearing defect), when it began and when the pump was taken out of service, plus the impeller and bearing geometry. For predictive-maintenance lessons.",
+    columns: "pump, fault, onset_day, end_day, end_reason, vanes, bearing_balls, ball_diameter_mm, pitch_diameter_mm",
+    synthetic: true,
+  },
+  {
+    file: "vibration_trend.csv",
+    title: "Pump vibration features every four hours",
+    description:
+      "120 days of condition-monitoring features for the eight pumps: RMS, peak, crest factor, kurtosis, velocity RMS, 1x/2x/3x order amplitudes and envelope amplitudes at the bearing defect frequencies. With load cycles, knocks and a sensor re-mount. For baselines, thresholds and false-alarm budgets.",
+    columns: "pump, day, hour, speed_rpm, rms_g, peak_g, crest, kurtosis, vel_rms_mm_s, a1x_g, a2x_g, a3x_g, env_bpfo_g, env_bpfi_g, snapshot",
+    synthetic: true,
+  },
+  {
+    file: "vibration_snapshots.csv",
+    title: "Raw pump vibration snapshots",
+    description:
+      "24 one-second accelerometer captures (4,096 samples a second, integer milli-g) from the pump fleet, healthy and faulty. For spectra, windowing, order analysis and envelope analysis.",
+    columns: "snapshot, accel_mg",
+    synthetic: true,
+  },
+  {
+    file: "gestures_people.csv",
+    title: "Accelerometer gestures from ten people",
+    description:
+      "460 wrist-accelerometer windows (1.6 s at 25 Hz, in g) from ten people in two sessions each: wave, shake, circle and idle, with idle split into rest, typing and walking. For splitting by person and session.",
+    columns: "person, session, window, gesture, activity, t_ms, ax, ay, az",
+    synthetic: true,
+  },
+  {
+    file: "gesture_stream.csv",
+    title: "Wrist-band shadow-mode log",
+    description:
+      "Two people wearing a gesture band for 12 minutes each during a warehouse shift: raw accelerometer counts at 25 Hz, as the device logs them. For field evaluation: false alarms per hour and event recall.",
+    columns: "wearer, t_ms, ax, ay, az",
+    synthetic: true,
+  },
+  {
+    file: "gesture_stream_labels.csv",
+    title: "Wrist-band shadow-mode log: ground truth",
+    description:
+      "What the two wearers in gesture_stream.csv were doing, labelled from video: segments of rest, typing, walking, power-tool use and the three gestures.",
+    columns: "wearer, start_ms, end_ms, activity",
+    synthetic: true,
+  },
 ];

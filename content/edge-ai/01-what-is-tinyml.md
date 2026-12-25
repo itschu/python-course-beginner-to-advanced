@@ -25,7 +25,7 @@ You've trained models with millions of parameters in Phase 7. A microcontroller 
 | --- | --- | --- | --- |
 | RAM | 16 GB | 520 KB | 16–64 KB |
 | Storage for the model | unlimited | 4 MB flash | 64–256 KB flash |
-| Compute | GPU, billions of ops per ms | ~150 MHz, a few million ops per ms | 16–64 MHz |
+| Compute | GPU, billions of ops per ms | 150 MHz: 150,000 clock cycles per ms, so a few hundred thousand simple ops per ms at best | 16–64 MHz |
 | Floating point | fast | fast `f32` (Pico 2), **none** on the original Pico | often none |
 | Power budget | 50 W | ~0.1 W | milliwatts or less |
 
@@ -55,24 +55,27 @@ for layers in ([5, 8, 4], [120, 64, 64, 4], [784, 128, 10]):
           f"{params / 1024:6.1f} KB as int8  {macs:>7,} MACs")
 ```
 
-The gesture model you'll build in this phase is the first one: 84 parameters and 72 multiply-accumulates. It runs in **microseconds** on a Pico.
+The gesture model you'll build in this phase is the first one: 84 parameters and 72 multiply-accumulates, a negligible load even for the original Pico. (Computing its input features costs more than the network; [Deploying on a microcontroller](/learn/edge-ai/deploying-on-a-microcontroller) shows how to measure the whole prediction on the device rather than guess.)
 
 ## The pipeline
 
 This phase follows the standard TinyML workflow, and each step has its own lesson:
 
 ```text
- 1. collect sensor data        accelerometer windows, labelled by gesture          (Sensor data, windows and features)
+ 1. sample the sensor          sample rate, aliasing, filters, spectra             (Sampling, filters and spectra)
  2. design features            cheap to compute on the chip, integers only         (Sensor data, windows and features)
  3. train a small model        in Python, with scikit-learn                        (Training a tiny model)
- 4. quantize                   float32 → int8 weights and activations              (Quantization)
- 5. export                     generate Rust source code with the model's numbers  (Exporting a model to firmware)
- 6. integer inference in Rust  bit-exact with the Python reference                 (Integer-only inference in Rust)
- 7. deploy and measure         Embassy firmware: latency, memory, power            (Deploying on a microcontroller)
- 8. project                    an end-to-end gesture recogniser                    (the project)
+ 4. or detect anomalies        learn "normal" when faults are rare                 (Anomaly detection and predictive maintenance)
+ 5. quantize                   float32 → int8 weights and activations              (Quantization)
+ 6. export                     generate Rust source code with the model's numbers  (Exporting a model to firmware)
+ 7. integer inference in Rust  bit-exact with the Python reference                 (Integer-only inference in Rust)
+ 8. convolutions               audio and raw signals: keyword spotting             (Convolutions and keyword spotting)
+ 9. deploy and measure         Embassy firmware: latency, memory, power            (Deploying on a microcontroller)
+10. evaluate in the field      real people, false alarms per hour, shadow mode     (Data collection and field evaluation)
+11. project                    an end-to-end gesture recogniser                    (the project)
 ```
 
-The dataset is `data/gestures.csv`: 240 windows of wrist accelerometer data, each 1.6 seconds long at 25 samples per second, labelled **idle**, **wave**, **shake** or **circle**. It's synthetic, generated with realistic variation between "people" (wrist angle, speed, size of the movement, sensor noise), so the techniques transfer directly to data you record yourself.
+The main dataset is `data/gestures.csv`: 240 windows of wrist accelerometer data, each 1.6 seconds long at 25 samples per second, labelled **idle**, **wave**, **shake** or **circle**. It's synthetic, and each window has its own random wrist angle, speed, size of movement and sensor noise, so the techniques transfer to data you record yourself. Later lessons add vibration data from industrial pumps, synthetic speech for keyword spotting, and gesture recordings from named people and from a shift on a warehouse floor.
 
 ```python
 import pandas as pd
@@ -164,3 +167,7 @@ Loop over `zip(layers, layers[1:])` to get each layer's `(n_in, n_out)`.
 - [x] To use a bigger model
 > The device is far more limited; you trade model size for latency, energy, privacy and offline operation.
 :::
+
+## What's next
+
+Before any model, the samples themselves have to be right. [Sampling, filters and spectra](/learn/edge-ai/sampling-filters-and-spectra) shows how to choose a sample rate, keep vibration out of your data, filter in integers and read a spectrum.
