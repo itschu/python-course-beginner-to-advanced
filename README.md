@@ -20,48 +20,50 @@ Nothing needs installing to follow along:
 
 | Phase | Topic | Lessons | Exercises |
 | --- | --- | --- | --- |
-| 1 | Python Foundations | 14 | 47 |
-| 2 | Professional Python (OOP, testing, tooling) | 10 | 25 |
-| 3 | Data Analysis with NumPy, pandas & Matplotlib | 10 | 32 |
-| 4 | Math & Statistics for ML | 9 | 28 |
-| 5 | Machine Learning with scikit-learn | 13 | 30 |
-| 6 | Applied ML: Time Series, Betting & Trading, Responsible ML | 11 | 30 |
-| 7 | Deep Learning with PyTorch (Colab), computer vision, embeddings and RAG | 14 | 33 |
-| 8 | Python for the Backend (FastAPI) | 10 | 26 |
-| 9 | Rust Foundations | 12 | 34 |
-| 10 | Professional Rust (traits, generics, lifetimes, concurrency, async, unsafe) | 12 | 24 |
-| 11 | Rust for Machine Learning (models from scratch, PyO3, deployment) | 10 | 16 |
-| 12 | Embedded Systems (electronics, MicroPython, embedded Rust, Embassy) | 12 | 27 |
-| 13 | Edge AI & TinyML (int8 models on microcontrollers) | 9 | 14 |
-| 14 | Capstone & Career (server or device capstone, two-part final exam) | 10 | 27 |
+| 1 | Python Foundations (including dates, text and automation) | 15 | 59 |
+| 2 | Professional Python (OOP, git, algorithms, asyncio, APIs, testing, tooling) | 19 | 69 |
+| 3 | Data Analysis with NumPy, pandas, SQL & Matplotlib | 13 | 52 |
+| 4 | Math & Statistics for ML (likelihood, Bayesian inference, A/B tests, SVD) | 13 | 54 |
+| 5 | Machine Learning with scikit-learn (imbalance, anomalies, explanations, recommenders) | 18 | 56 |
+| 6 | Applied ML: forecasting, intervals, causal inference, betting and trading, responsible ML | 14 | 47 |
+| 7 | Deep Learning with PyTorch (Colab): CNNs, transformers, RAG, LoRA, training at scale | 17 | 51 |
+| 8 | Python for the Backend (FastAPI, databases, caching, jobs, streaming, observability) | 16 | 61 |
+| 9 | LLM Engineering (structured output, tools and agents, evaluation, serving) | 5 | 19 |
+| 10 | Rust Foundations | 13 | 39 |
+| 11 | Professional Rust (errors, serde, concurrency, Tokio, axum, performance, shipping) | 22 | 73 |
+| 12 | Rust for Machine Learning (models from scratch, PyO3, ONNX, serving) | 11 | 22 |
+| 13 | Embedded Systems (electronics, MicroPython, buses, PID, embedded Rust, RTOS, updates) | 20 | 68 |
+| 14 | Edge AI & TinyML (signals, predictive maintenance, int8 models, keyword spotting) | 13 | 36 |
+| 15 | Capstone & Career (server, device or business capstone, two-part final exam) | 12 | 47 |
 
-156 lessons and 393 auto-graded exercises in total, plus an optional elective:
+221 lessons and 753 auto-graded exercises in total, plus an optional elective:
 
 | Elective | Topic | Lessons | Exercises |
 | --- | --- | --- | --- |
-| E1 | Meme Coin Trading Bots in Rust (after Phase 11, Rust only) | 10 | 21 |
+| E1 | Meme Coin Trading Bots in Rust (after Phase 12, Rust only) | 10 | 21 |
 
 Electives sit outside the main path and don't count towards course progress. Signed-out visitors see a locked
 preview (the lesson list and summaries); signed-in learners choose to take an elective, and can leave it again
 (their progress is kept). Choices are stored in the `elective_enrollment` table. When accounts aren't configured
 (no database), there's nobody to sign in, so electives are open to everyone.
 
-- **Phases 1–8** take you from your first line of Python to training, evaluating and serving ML models. The running
-  example in the applied phases is a football prediction and value-betting system, with an EUR/USD dataset for
-  trading.
-- **Phases 9–10** teach Rust from zero, always compared with the Python you already know, up to professional
-  topics: traits and generics, lifetimes, iterators, smart pointers, threads, how async compiles, unsafe and FFI.
-- **Phase 11** puts Rust to work on ML: matrices, linear and logistic regression and a backpropagation network in
-  plain Rust, the Rust ML ecosystem (ndarray, Polars, linfa, Candle, Burn), PyO3 extensions, and porting the
-  Phase 5 match model to Rust with bit-for-bit checks against Python.
-- **Phase 12** covers embedded systems: electronics essentials; MicroPython on a (simulated) Pico with GPIO,
-  debouncing, interrupts, timers, state machines, ADC, PWM, I2C, SPI and UART; and embedded Rust: `no_std`, PACs,
-  HALs, `embedded-hal` drivers, typestate, Embassy and reliable firmware. The project is a weather station.
-- **Phase 13** joins the two halves: integer-only features from accelerometer data, a tiny neural network, int8
-  quantization with fixed-point requantization, export to Rust source, bit-exact integer inference in Rust, and an
-  Embassy deployment plan. The project is an end-to-end gesture recogniser.
-- **Phase 14** is the capstone (a live-season ML system, or a model shipped on a device), careers in ML,
-  embedded and Rust, and a two-part final exam.
+- **Phases 1-8** take you from your first line of Python to professional software: git, algorithms, asyncio,
+  testing, SQL, statistics and experiments, machine learning and deep learning, and production backends with
+  databases, caching, background jobs and observability. Examples come from retail, payments and fraud, lending,
+  logistics, healthcare and support, with a football prediction and value-betting system as the running thread in
+  the applied phases, tested honestly on a season no lesson had seen.
+- **Phase 9** builds applications on language models: validated structured output, tools and agents with limits
+  and human approval, prompt-injection defences, evaluation sets and release gates, and serving costs.
+- **Phases 10-12** teach Rust from zero, always compared with the Python you already know, up to the Rust used at
+  work (error design, serde, Tokio, axum and sqlx, profiling, shipping), then put it to work on ML: models from
+  scratch, PyO3 extensions, ONNX and serving.
+- **Phase 13** covers embedded systems: electronics, MicroPython on a (simulated) Pico, finding hardware faults,
+  CAN and Modbus, motors and PID control, embedded Rust, interrupt-safe data and DMA, Embassy, RTOS concepts,
+  secure updates and connected devices.
+- **Phase 14** joins the two halves: signals and filters, predictive maintenance, int8 quantization, bit-exact
+  integer inference in Rust, keyword spotting, and field evaluation.
+- **Phase 15** is the capstone (a live-season ML system, a model shipped on a device, or a business system for
+  fraud, demand or support), shipping models safely, careers, and a two-part final exam.
 - **Elective E1** builds a meme coin trading bot in Rust, honestly: constant-product pool maths in integers, a
   seeded launch simulator with rug pulls and survivorship bias, fees, slippage and sandwich attacks, on-chain risk
   signals, a rug-pull classifier evaluated walk-forward, an event-driven bot with a risk manager, a realistic
@@ -121,8 +123,10 @@ browser. For each exercise, the solution must pass all tests and the starter cod
 one. Code that prints a warning (including deprecation warnings) also fails, because learners would see it.
 
 Rust cells and exercises are compiled locally with `rustc` (edition 2024, debug mode, like the Rust Playground),
-so you need [Rust](https://rustup.rs/) installed. They may only use the standard library; anything needing crates or
-hardware is marked `rust static`. Runnable Rust must compile without warnings.
+so you need [Rust](https://rustup.rs/) installed. Plain `rust` cells may only use the standard library. Cells marked
+`rust crates` (and lessons with `crates: true`) may also use the crates the Playground offers that the course pins in
+`scripts/rust-crates/` (tokio, serde, clap, thiserror, anyhow, tracing and others); the first run builds them once.
+Anything needing other crates or hardware is marked `rust static`. Runnable Rust must compile without warnings.
 
 ```bash
 python3 -m venv .venv
@@ -130,6 +134,10 @@ python3 -m venv .venv
 .venv/bin/python scripts/validate_content.py           # everything
 .venv/bin/python scripts/validate_content.py --phase python-foundations
 ```
+
+It checks phases in parallel worker processes (`--jobs N`; a full run takes about a minute). It also fails on
+references like "lesson 7" (lessons are renumbered as the course grows, so link by title) and on links to lessons
+that don't exist; `--allow-missing-links` relaxes that while new lessons are being written.
 
 The validator runs in CPython with browser-like restrictions (no threads, no network, no OpenSSL
 functions). To check the content in real Pyodide too, including how long each cell takes in
@@ -152,9 +160,9 @@ npm run validate:mobile -- --phase rn-foundations -k lists
 npm run test:rn
 ```
 
-The datasets in `public/data/` are synthetic and reproducible: `npm run data` runs
-`scripts/generate_datasets.py` and then `scripts/generate_model_predictions.py` (the Phase 6 goal-model
-predictions, which depend on `matches.csv`).
+The datasets in `public/data/` are synthetic and reproducible: `npm run data` runs the seeded generators in
+`scripts/generate_*.py`, and each rerun produces byte-identical files. Their columns and built-in ground truth are
+documented in [`lib/datasets.ts`](lib/datasets.ts).
 
 ## Project structure
 
@@ -197,7 +205,7 @@ pytest -q && uvicorn app.main:app --reload
 
 ## Colab notebooks
 
-PyTorch doesn't run in the browser, so most deep learning lessons from Phase 7 lesson 6 onwards come
+PyTorch doesn't run in the browser, so the deep learning lessons from PyTorch fundamentals onwards come
 with Google Colab notebooks. Each lesson's **Open in Colab** button opens
 `notebooks/<name>.ipynb` from GitHub (the `main` branch by default; set `NEXT_PUBLIC_REPO_BRANCH` to
 change it). The notebooks load the course datasets from the `main` branch on GitHub (`DATA_URL` at the
