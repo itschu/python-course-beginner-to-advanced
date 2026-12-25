@@ -1,7 +1,7 @@
 ---
 title: Testing and documentation
-summary: Unit tests, should_panic, testing with mocks through traits, integration tests, doc tests and benchmarks.
-minutes: 45
+summary: Unit, integration and doc tests, mocks through traits, table-driven and property tests, fuzzing, snapshots, coverage, mutation testing and CI.
+minutes: 70
 kind: lesson
 language: rust
 ---
@@ -134,11 +134,155 @@ fn main() {
 
 The `update_fan` logic is now fully testable on your laptop, with no hardware attached. On the device, a real `Tmp102` driver implements the same trait.
 
+## Table-driven tests
+
+When one function needs many cases, put them in a table and loop. The failure message should say which case failed:
+
+```rust
+fn shipping_band(grams: u32) -> &'static str {
+    match grams {
+        0 => "invalid",
+        1..=1_000 => "small",
+        1_001..=10_000 => "medium",
+        10_001..=30_000 => "large",
+        _ => "freight",
+    }
+}
+
+fn main() {
+    let cases = [
+        (0, "invalid"),
+        (1, "small"),
+        (1_000, "small"),
+        (1_001, "medium"),
+        (30_000, "large"),
+        (30_001, "freight"),
+    ];
+    for (grams, expected) in cases {
+        let got = shipping_band(grams);
+        assert_eq!(got, expected, "shipping_band({grams})");
+    }
+    println!("all {} cases pass", cases.len());
+}
+```
+
+Notice which inputs the table uses: the **edges** of every band, where off-by-one mistakes live, plus zero and something huge. Choosing cases is the skill; the loop is just bookkeeping. (In a real test file this is the body of a `#[test]` function; it's in `main` here so you can run it.)
+
+## Property tests: let the computer choose the cases
+
+Example-based tests check the cases you thought of. **Property tests** state something that must be true for *every* input, then try hundreds of generated inputs. Good properties: "formatting then parsing gives back the original", "sorting twice is the same as sorting once", "the total never changes when items are moved between baskets".
+
+Here's the idea by hand, with a tiny random-number generator so it runs anywhere:
+
+```rust
+/// Pence to "12.50"-style text, and back.
+fn format_pence(pence: u64) -> String {
+    format!("{}.{:02}", pence / 100, pence % 100)
+}
+
+fn parse_pence(text: &str) -> Option<u64> {
+    let (pounds, pence) = text.split_once('.')?;
+    if pence.len() != 2 {
+        return None;
+    }
+    Some(pounds.parse::<u64>().ok()? * 100 + pence.parse::<u64>().ok()?)
+}
+
+/// A small xorshift generator: deterministic, so a failure can be reproduced.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+fn main() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut checked = 0;
+    for _ in 0..10_000 {
+        let pence = rng.next() % 100_000_000;            // up to a million pounds
+        let text = format_pence(pence);
+        assert_eq!(parse_pence(&text), Some(pence), "round trip failed for {pence} ({text})");
+        checked += 1;
+    }
+    // Edge cases random numbers rarely hit:
+    for pence in [0, 1, 9, 10, 99, 100, 101] {
+        assert_eq!(parse_pence(&format_pence(pence)), Some(pence));
+    }
+    println!("{checked} random values and 7 edge cases round-trip");
+}
+```
+
+At work you'd use the [`proptest`](https://docs.rs/proptest) crate, which generates inputs for you and, when it finds a failure, **shrinks** it to the simplest failing input before reporting it. It isn't available on the Playground, so this is static:
+
+```rust static
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn pence_round_trip(pence in 0u64..100_000_000) {
+        prop_assert_eq!(parse_pence(&format_pence(pence)), Some(pence));
+    }
+
+    #[test]
+    fn parse_never_panics(text in "\\PC*") {      // any printable text
+        let _ = parse_pence(&text);
+    }
+}
+```
+
+The second test checks a property every parser needs: whatever the input, it returns `None` rather than panicking.
+
+## Fuzzing, snapshots and coverage
+
+Three more tools fill specific gaps. All run on your own machine:
+
+- **Fuzzing** (`cargo install cargo-fuzz`, nightly toolchain) feeds a function millions of mutated byte strings, guided by which code paths they reach, looking for panics, overflows and hangs. Use it on anything that parses untrusted input: file formats, network protocols, configuration. A fuzz target is a few lines: `fuzz_target!(|data: &[u8]| { let _ = parse_packet(data); });`.
+- **Snapshot tests** with the [`insta`](https://docs.rs/insta) crate save a function's output (a rendered report, an error message, a JSON response) to a file the first time, and fail when it changes. `cargo insta review` shows the difference and lets you accept intentional changes. They're ideal for output too long to write in an `assert_eq!`.
+- **Coverage** (`cargo install cargo-llvm-cov`, then `cargo llvm-cov`) shows which lines your tests run. Uncovered lines are untested for certain; covered lines aren't necessarily tested *well*, because a line can run without any assertion checking its result.
+
+## Tests that catch bugs
+
+That last point deserves a section. A test suite's job is to **fail** when the code is wrong. Tests that pass on correct code prove little by themselves: `assert!(median(&mut v).is_some())` passes for many wrong medians.
+
+**Mutation testing** measures this directly. The [`cargo-mutants`](https://mutants.rs/) tool makes small changes to your code (replace `<` with `<=`, return a default value, delete a statement), runs your tests against each changed version, and reports every "mutant" your tests failed to catch. Each surviving mutant is a bug your tests would miss. You'll do the same thing by hand in the second exercise below: write tests strong enough to reject several broken versions of a function.
+
+## Continuous integration
+
+Tests only help if they run on every change. A typical GitHub Actions workflow for a Rust project checks formatting, lints, tests and known vulnerabilities on every push and pull request:
+
+```yaml
+# .github/workflows/ci.yml
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings     # warnings fail the build
+      - run: cargo test --all-features
+      - run: cargo install cargo-audit --locked && cargo audit
+```
+
+`-D warnings` turns clippy's warnings into errors, so they're fixed rather than accumulated. Larger projects add a job that builds with the oldest supported Rust version (`rust-version` in `Cargo.toml`), and one for each target platform.
+
 ## Benchmarks and profiling
 
 - `cargo bench` with the [`criterion`](https://docs.rs/criterion) crate measures how long code takes, with statistics, so you can compare changes reliably.
 - Always benchmark `--release` builds.
 - `cargo flamegraph` shows where time is spent.
+
+[Performance and profiling](/learn/professional-rust/performance-and-profiling) covers measuring and speeding up Rust code properly.
 
 ## Practice
 
@@ -223,6 +367,125 @@ Each test is a function marked `#[test]` containing an assertion, for example `a
 
 @@hint
 For the empty case, `median(&mut [])` works: Rust infers the slice type from the function's parameter.
+:::
+
+:::exercise prust-test-catch-bugs Tests that catch broken code
+A median function is being rewritten for speed, and you want a check that rejects any broken version. Write `check_median(median: fn(&mut [f64]) -> Option<f64>)`. It must **panic** (with `assert_eq!` or `assert!`) if the function it's given is wrong, and return normally if it's right.
+
+The tests run your checker against a correct median and against **five broken ones**, each with a realistic bug: one forgets to sort, one takes the upper middle value for even lengths, one panics on an empty slice, one returns `None` for a single value, and one has a subtler even-length bug that only shows when the two middle values are far apart. Choose your cases so that every bug is caught. (The broken versions are hidden in the tests, as they would be in real mutation testing.)
+
+The median of an empty slice is `None`; of an odd number of values, the middle one after sorting; of an even number, the average of the two middle ones.
+
+@@starter
+fn check_median(median: fn(&mut [f64]) -> Option<f64>) {
+    assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0));
+}
+
+@@solution
+fn check_median(median: fn(&mut [f64]) -> Option<f64>) {
+    assert_eq!(median(&mut []), None, "empty slice");
+    assert_eq!(median(&mut [7.0]), Some(7.0), "one value");
+    assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0), "odd length, unsorted");
+    assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), Some(2.5), "even length, unsorted");
+    assert_eq!(median(&mut [10.0, 1.0, 2.0, 3.0, 4.0]), Some(3.0), "largest value first");
+    assert_eq!(median(&mut [1.0, 2.0, 100.0, 200.0]), Some(51.0), "even length with a wide gap");
+}
+
+@@tests
+use std::panic;
+
+fn correct(v: &mut [f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let mid = v.len() / 2;
+    if v.len() % 2 == 0 { Some((v[mid - 1] + v[mid]) / 2.0) } else { Some(v[mid]) }
+}
+
+fn no_sort(v: &mut [f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    let mid = v.len() / 2;
+    if v.len() % 2 == 0 { Some((v[mid - 1] + v[mid]) / 2.0) } else { Some(v[mid]) }
+}
+
+fn even_takes_upper(v: &mut [f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    Some(v[v.len() / 2])
+}
+
+fn panics_on_empty(v: &mut [f64]) -> Option<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    let mid = v.len() / 2;
+    if v.len() % 2 == 0 { Some((v[mid - 1] + v[mid]) / 2.0) } else { Some(v[mid]) }
+}
+
+fn none_for_one(v: &mut [f64]) -> Option<f64> {
+    if v.len() < 2 {
+        return None;
+    }
+    correct(v)
+}
+
+fn sorts_descending_for_even(v: &mut [f64]) -> Option<f64> {
+    if v.len() % 2 == 0 && !v.is_empty() {
+        v.sort_by(|a, b| b.total_cmp(a));
+        let mid = v.len() / 2;
+        return Some(v[mid] + (v[mid - 1] - v[mid]) / 4.0);
+    }
+    correct(v)
+}
+
+fn rejects(broken: fn(&mut [f64]) -> Option<f64>) -> bool {
+    panic::catch_unwind(|| check_median(broken)).is_err()
+}
+
+/// Accepts a correct median
+#[test]
+fn accepts_correct() {
+    check_median(correct);
+}
+
+/// Catches a median that forgets to sort
+#[test]
+fn catches_no_sort() {
+    assert!(rejects(no_sort), "your checks passed a median that never sorts");
+}
+
+/// Catches a median that takes the upper middle value for even lengths
+#[test]
+fn catches_even_bug() {
+    assert!(rejects(even_takes_upper), "your checks passed a median that gets even lengths wrong");
+}
+
+/// Catches a median that panics on an empty slice
+#[test]
+fn catches_empty_panic() {
+    assert!(rejects(panics_on_empty), "your checks passed a median that panics on []");
+}
+
+/// Catches a median that returns None for a single value
+#[test]
+fn catches_single_value() {
+    assert!(rejects(none_for_one), "your checks passed a median that returns None for one value");
+}
+
+/// Catches a median that is only wrong when the middle values are far apart
+#[test]
+fn catches_subtle_bug() {
+    assert!(rejects(sorts_descending_for_even), "your checks passed a median that is wrong for even lengths with a gap between the middle values");
+}
+
+@@hint
+Think about which inputs make each bug visible: an empty slice, a single value, an unsorted odd-length slice, and even-length slices. An even-length slice like `[2.0, 4.0]` hides some bugs, because many wrong formulas happen to give the right answer when the middle values are close.
+
+@@hint
+Use unsorted inputs (so a missing sort shows), and an even-length case whose two middle values are far apart, like `[1.0, 2.0, 100.0, 200.0]` with median 51.0.
 :::
 
 :::exercise prust-mock-sensor Test with a mock
@@ -336,4 +599,22 @@ In `count_presses`, remember the previous state. A press is `pressed && !was_pre
 - [x] Put the sensor behind a trait and use a fake implementation in tests
 - [ ] Use unsafe code
 > Traits let the same logic run against a real driver or a mock.
+
+? Your tests reach 100% line coverage. What does that tell you?
+- [ ] The code has no bugs
+- [x] Every line ran during the tests, but not that the tests checked the results
+- [ ] Mutation testing is unnecessary
+> Coverage finds untested code. Whether the tests would notice a wrong answer is what mutation testing measures.
+
+? Which property is the best fit for a property test of a JSON encoder and decoder?
+- [ ] The output is shorter than 1 KB
+- [x] Decoding what was encoded gives back the original value
+- [ ] Encoding takes less than a millisecond
+> Round trips are the classic property: true for every input, and easy to state.
+
+? A function parses packets from the network. Which kind of testing is most likely to find a panic on malformed input that nobody thought of?
+- [ ] More example-based unit tests
+- [x] Fuzzing
+- [ ] Snapshot tests
+> A fuzzer generates millions of unusual inputs, guided towards unexplored code.
 :::

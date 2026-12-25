@@ -1,7 +1,7 @@
 ---
 title: "Checkpoint: Rust Foundations"
-summary: Test yourself on ownership, borrowing, enums, collections and error handling before moving on.
-minutes: 75
+summary: Test yourself on ownership, borrowing, enums, collections, error handling and reading input before moving on.
+minutes: 90
 kind: checkpoint
 language: rust
 ---
@@ -33,11 +33,24 @@ This checkpoint mixes everything from the phase. Try each exercise without hints
 - [x] Return an `Option`
 > Rust has no null; `Option<T>` makes absence explicit in the type.
 
-? What does `let x: u8 = 255; let y = x + 1;` do in a debug build?
-- [ ] y is 0
-- [ ] y is 256
-- [x] It panics with an overflow error
-> Debug builds check for overflow. Use `wrapping_add`, `checked_add` or `saturating_add` to choose the behaviour.
+? `fn next(x: u8) -> u8 { x + 1 }` is called with a value read from a sensor, which turns out to be 255. What happens?
+- [ ] It returns 256
+- [ ] It returns 0 in every build
+- [x] A debug build panics with an overflow error; a release build silently returns 0
+- [ ] It doesn't compile
+> Debug builds check for overflow at run time; release builds wrap unless `overflow-checks = true` is set in the release profile. (Writing `255u8 + 1` directly doesn't compile at all, because the compiler can see the overflow.) Use `checked_add`, `saturating_add` or `wrapping_add` to choose the behaviour in every build.
+
+? A command-line tool reads a CSV file and finds a bad row. Which response is best?
+- [ ] `panic!` with the row's contents
+- [ ] Print the problem with `println!` and exit with code 0
+- [x] Print the file name, line number and problem with `eprintln!`, and exit with a non-zero code
+> Problems go to standard error so they don't mix with the output, and a non-zero exit code tells scripts and schedulers that the run failed.
+
+? Which signature makes a log-parsing function easiest to test?
+- [ ] `fn parse_log(path: &str) -> Vec<Entry>`
+- [x] `fn parse_log(input: impl BufRead) -> io::Result<Vec<Entry>>`
+- [ ] `fn parse_log() -> Vec<Entry>` that reads standard input
+> Any reader works: a file, standard input, or `"text".as_bytes()` in a test. And read errors are returned, not hidden.
 
 ? Which of these will the compiler refuse? (choose all that apply)
 - [x] Using a `String` after it has been moved
@@ -299,8 +312,144 @@ fn unknown() {
 Collect the words into a `Vec<&str>` and `match words.as_slice()`. Slice patterns like `["forward", n]` match exactly two words and bind the second to `n`.
 :::
 
+:::exercise rust-cp-config-file Load a configuration file
+A device reads its settings from a text file of `key = value` lines. Lines starting with `#` are comments, and blank lines are ignored. Spaces around keys and values are trimmed.
+
+Write `load_config(input: impl BufRead) -> Result<HashMap<String, String>, ConfigError>`:
+
+- a line without `=`, or with an empty key, is `ConfigError::Syntax { line }`
+- a key that appears twice is `ConfigError::Duplicate { key, line }`, where `line` is the second occurrence
+- a read failure is `ConfigError::Io`, so implement `From<io::Error>` and use `?`
+
+Line numbers count from 1 and include comments and blank lines.
+
+@@starter
+use std::collections::HashMap;
+use std::io::{self, BufRead};
+
+#[derive(Debug)]
+enum ConfigError {
+    Io(io::Error),
+    Syntax { line: usize },
+    Duplicate { key: String, line: usize },
+}
+
+fn load_config(input: impl BufRead) -> Result<HashMap<String, String>, ConfigError> {
+    todo!()
+}
+
+@@solution
+use std::collections::HashMap;
+use std::io::{self, BufRead};
+
+#[derive(Debug)]
+enum ConfigError {
+    Io(io::Error),
+    Syntax { line: usize },
+    Duplicate { key: String, line: usize },
+}
+
+impl From<io::Error> for ConfigError {
+    fn from(e: io::Error) -> Self {
+        ConfigError::Io(e)
+    }
+}
+
+fn load_config(input: impl BufRead) -> Result<HashMap<String, String>, ConfigError> {
+    let mut settings = HashMap::new();
+    for (i, line) in input.lines().enumerate() {
+        let line = line?;
+        let line_number = i + 1;
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = text.split_once('=') else {
+            return Err(ConfigError::Syntax { line: line_number });
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(ConfigError::Syntax { line: line_number });
+        }
+        if settings.contains_key(key) {
+            return Err(ConfigError::Duplicate { key: key.to_string(), line: line_number });
+        }
+        settings.insert(key.to_string(), value.trim().to_string());
+    }
+    Ok(settings)
+}
+
+@@tests
+use std::io::Read;
+
+/// Reads settings, skipping comments and blank lines
+#[test]
+fn reads() {
+    let text = "# sensor box\n\nname = greenhouse-2\ninterval_s=30\n  # indented comment\n";
+    let c = load_config(text.as_bytes()).unwrap();
+    assert_eq!(c.len(), 2);
+    assert_eq!(c["name"], "greenhouse-2");
+    assert_eq!(c["interval_s"], "30");
+}
+
+/// Splits at the first = only, and allows empty values
+#[test]
+fn values() {
+    let c = load_config("url = http://x/?a=b\nlabel =\n".as_bytes()).unwrap();
+    assert_eq!(c["url"], "http://x/?a=b");
+    assert_eq!(c["label"], "");
+}
+
+/// A line without = is a syntax error with its line number
+#[test]
+fn syntax() {
+    let result = load_config("a = 1\n# ok\nbroken line\n".as_bytes());
+    assert!(matches!(result, Err(ConfigError::Syntax { line: 3 })), "got {result:?}");
+}
+
+/// An empty key is a syntax error
+#[test]
+fn empty_key() {
+    let result = load_config(" = 5\n".as_bytes());
+    assert!(matches!(result, Err(ConfigError::Syntax { line: 1 })), "got {result:?}");
+}
+
+/// A repeated key reports the second line
+#[test]
+fn duplicate() {
+    let result = load_config("port = 1\n\nport = 2\n".as_bytes());
+    match result {
+        Err(ConfigError::Duplicate { key, line }) => assert_eq!((key.as_str(), line), ("port", 3)),
+        other => panic!("expected a duplicate error, got {other:?}"),
+    }
+}
+
+struct Unplugged;
+
+impl Read for Unplugged {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("card removed"))
+    }
+}
+
+/// A read failure is ConfigError::Io, keeping the original error
+#[test]
+fn io_error() {
+    match load_config(io::BufReader::new(Unplugged)) {
+        Err(ConfigError::Io(e)) => assert_eq!(e.to_string(), "card removed"),
+        other => panic!("expected ConfigError::Io, got {other:?}"),
+    }
+}
+
+@@hint
+`impl From<io::Error> for ConfigError { fn from(e: io::Error) -> Self { ConfigError::Io(e) } }` lets you write `let line = line?;`.
+
+@@hint
+`text.split_once('=')` returns `None` when there's no `=`: use `let Some((key, value)) = ... else { return Err(...) };`. Check `settings.contains_key(key)` before inserting.
+:::
+
 ## Phase 10 complete
 
-You can now write real Rust: you understand ownership and borrowing, model data with structs and enums, handle every case with `match`, and treat errors as values. Those ideas are what make Rust both fast and safe, and they're exactly what you'll need on a microcontroller.
+You can now write real Rust: you understand ownership and borrowing, model data with structs and enums, handle every case with `match`, treat errors as values, and build a command-line tool that reads files and input and reports failures properly. Those ideas are what make Rust both fast and safe, and they're exactly what you'll need on a microcontroller.
 
-Phase 11 covers the professional toolkit: Cargo projects, traits, generics, lifetimes, iterators, smart pointers, concurrency and unsafe code.
+Phase 11 covers the professional toolkit: Cargo projects, traits and generics, error design, lifetimes, iterators, smart pointers, macros, serde, testing, concurrency, async with Tokio, web services and unsafe code.

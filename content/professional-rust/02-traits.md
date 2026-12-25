@@ -1,7 +1,7 @@
 ---
 title: Traits
-summary: Define shared behaviour with traits, implement standard traits like Display and From, and write functions that accept any type with a given trait.
-minutes: 55
+summary: Define shared behaviour with traits, implement standard traits like Display, From and Ord, use supertraits, associated constants and blanket implementations, and write functions that accept any type with a given trait.
+minutes: 70
 kind: lesson
 language: rust
 ---
@@ -231,34 +231,129 @@ fn main() {
 }
 ```
 
+## Supertraits, associated constants and blanket implementations
+
+A trait can require another trait: a **supertrait**. Every type that implements `Notifier` below must also implement `Display`, so the trait's default method can use `{}` on `self`:
+
+```rust
+use std::fmt;
+
+trait Notifier: fmt::Display {
+    const MAX_LENGTH: usize;                     // an associated constant: each type sets its own
+
+    fn deliver(&self, text: &str) -> String;
+
+    fn send(&self, text: &str) -> String {
+        let text: String = text.chars().take(Self::MAX_LENGTH).collect();
+        format!("[{self}] {}", self.deliver(&text))
+    }
+}
+
+struct Sms {
+    number: String,
+}
+
+struct Email {
+    address: String,
+}
+
+impl fmt::Display for Sms {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "sms {}", self.number)
+    }
+}
+
+impl fmt::Display for Email {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "email {}", self.address)
+    }
+}
+
+impl Notifier for Sms {
+    const MAX_LENGTH: usize = 20;
+    fn deliver(&self, text: &str) -> String {
+        format!("texted {text:?}")
+    }
+}
+
+impl Notifier for Email {
+    const MAX_LENGTH: usize = 1_000;
+    fn deliver(&self, text: &str) -> String {
+        format!("mailed {text:?}")
+    }
+}
+
+fn main() {
+    let message = "Your parcel DPX0001182 arrives tomorrow between 9 and 11";
+    println!("{}", Sms { number: "+447700900123".into() }.send(message));
+    println!("{}", Email { address: "ana@example.org".into() }.send(message));
+    println!("SMS limit: {}", Sms::MAX_LENGTH);
+}
+```
+
+A **blanket implementation** implements a trait for every type that meets a bound: `impl<T: Display> MyTrait for T`. The standard library is full of them: `impl<T: Display> ToString for T` is why `Display` gives you `to_string()`. Combined with a trait you define, it lets you add methods to types you don't own, which is called an **extension trait**:
+
+```rust
+trait Truncate {
+    fn truncate_chars(&self, max: usize) -> String;
+}
+
+// Every type that can be viewed as a &str gets the method: &str, String, Box<str>, ...
+impl<T: AsRef<str> + ?Sized> Truncate for T {
+    fn truncate_chars(&self, max: usize) -> String {
+        let text = self.as_ref();
+        match text.char_indices().nth(max) {
+            Some((byte, _)) => format!("{}…", &text[..byte]),
+            None => text.to_string(),
+        }
+    }
+}
+
+fn main() {
+    println!("{}", "Zoë's order has shipped".truncate_chars(10));
+    println!("{}", String::from("short").truncate_chars(10));
+}
+```
+
+(`?Sized` allows `T` to be `str` itself, which has no fixed size. `AsRef` is explained in [Resources and API patterns](/learn/professional-rust/resources-and-api-patterns).) The orphan rule below still applies: the extension trait is yours, so implementing it for `String` is allowed.
+
+## Equality, ordering and hashing must agree
+
+`PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` work as a team, and the standard collections trust them to agree:
+
+- If `a == b`, then `hash(a) == hash(b)`. Otherwise a `HashMap` can hold two "equal" keys, or fail to find one.
+- `Ord` must be consistent with `PartialEq`: `a.cmp(&b) == Equal` exactly when `a == b`. Otherwise `sort`, `BTreeMap` and `binary_search` give odd results.
+- `Eq` and `Ord` promise the relation is total. `f64` only implements `PartialEq` and `PartialOrd`, because `NaN != NaN`; that's why you can't sort floats with `sort()` or use them as `HashMap` keys.
+
+Deriving all of them keeps them consistent automatically, comparing fields in declaration order. When you need a custom order (support tickets by severity, then by age), implement `Ord` by hand, and either derive `PartialEq` from the same fields or implement it with `cmp`. You'll do exactly that in the second exercise.
+
 ## The orphan rule
 
 You can implement a trait for a type only if you own the trait or the type (or both). You can implement `Display` for your `Score`, or your `Model` for `f64`, but not `Display` for `Vec<f64>`, because both belong to the standard library. This stops two crates from providing conflicting implementations.
 
 ## Practice
 
-:::exercise prust-trait-display Display a match
-Implement `Display` for `Match` so that it prints like `Arsenal 2-1 Chelsea`, and implement `From<(&str, &str, u8, u8)>` for `Match` so a tuple can be converted with `.into()`.
+:::exercise prust-trait-display Display a delivery
+Implement `Display` for `Delivery` so that it prints like `DPX0001182 to LS1 4AP (2 parcels)`, or `(1 parcel)` when there is exactly one. Then implement `From<(&str, &str, u8)>` for `Delivery`, so a tuple of tracking number, postcode and parcel count can be converted with `.into()`.
 
 @@starter
 use std::fmt;
 
 #[derive(Debug, PartialEq)]
-struct Match {
-    home: String,
-    away: String,
-    home_goals: u8,
-    away_goals: u8,
+struct Delivery {
+    tracking: String,
+    postcode: String,
+    parcels: u8,
 }
 
-impl fmt::Display for Match {
+impl fmt::Display for Delivery {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         todo!()
     }
 }
 
-impl From<(&str, &str, u8, u8)> for Match {
-    fn from(t: (&str, &str, u8, u8)) -> Self {
+impl From<(&str, &str, u8)> for Delivery {
+    fn from(t: (&str, &str, u8)) -> Self {
         todo!()
     }
 }
@@ -267,42 +362,49 @@ impl From<(&str, &str, u8, u8)> for Match {
 use std::fmt;
 
 #[derive(Debug, PartialEq)]
-struct Match {
-    home: String,
-    away: String,
-    home_goals: u8,
-    away_goals: u8,
+struct Delivery {
+    tracking: String,
+    postcode: String,
+    parcels: u8,
 }
 
-impl fmt::Display for Match {
+impl fmt::Display for Delivery {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} {}-{} {}", self.home, self.home_goals, self.away_goals, self.away)
+        let noun = if self.parcels == 1 { "parcel" } else { "parcels" };
+        write!(f, "{} to {} ({} {noun})", self.tracking, self.postcode, self.parcels)
     }
 }
 
-impl From<(&str, &str, u8, u8)> for Match {
-    fn from(t: (&str, &str, u8, u8)) -> Self {
-        Match { home: t.0.to_string(), away: t.1.to_string(), home_goals: t.2, away_goals: t.3 }
+impl From<(&str, &str, u8)> for Delivery {
+    fn from(t: (&str, &str, u8)) -> Self {
+        Delivery { tracking: t.0.to_string(), postcode: t.1.to_string(), parcels: t.2 }
     }
 }
 
 @@tests
-/// Displays as "Home h-a Away"
+/// Displays the tracking number, postcode and parcel count
 #[test]
 fn display() {
-    let m = Match { home: "Arsenal".into(), away: "Chelsea".into(), home_goals: 2, away_goals: 1 };
-    assert_eq!(m.to_string(), "Arsenal 2-1 Chelsea");
+    let d = Delivery { tracking: "DPX0001182".into(), postcode: "LS1 4AP".into(), parcels: 2 };
+    assert_eq!(d.to_string(), "DPX0001182 to LS1 4AP (2 parcels)");
+}
+
+/// One parcel is singular
+#[test]
+fn singular() {
+    let d = Delivery { tracking: "DPX9".into(), postcode: "M1 2WD".into(), parcels: 1 };
+    assert_eq!(format!("{d}"), "DPX9 to M1 2WD (1 parcel)");
 }
 
 /// Converts from a tuple with into()
 #[test]
 fn from_tuple() {
-    let m: Match = ("Spurs", "Leeds", 0, 0).into();
-    assert_eq!(m, Match { home: "Spurs".into(), away: "Leeds".into(), home_goals: 0, away_goals: 0 });
+    let d: Delivery = ("DPX7", "BS1 5TR", 3).into();
+    assert_eq!(d, Delivery { tracking: "DPX7".into(), postcode: "BS1 5TR".into(), parcels: 3 });
 }
 
 @@hint
-`write!(f, "{} {}-{} {}", self.home, self.home_goals, self.away_goals, self.away)` is the whole body of `fmt`.
+Choose the word first: `let noun = if self.parcels == 1 { "parcel" } else { "parcels" };`. Then `write!(f, "{} to {} ({} {noun})", self.tracking, self.postcode, self.parcels)`.
 :::
 
 :::exercise prust-trait-shapes A Sensor trait
@@ -406,6 +508,108 @@ Inside the trait: `fn read_raw(&self) -> u16;` (a semicolon, no body, means "req
 
 @@hint
 Then `impl Sensor for Thermometer { ... }` and `impl Sensor for LightSensor { ... }`. The light sensor also defines its own `read` using `.min(1000.0)`.
+:::
+
+:::exercise prust-trait-ord Sort the support queue
+A help desk sorts its tickets so the most urgent come first. Implement `Ord` (and `PartialOrd`) for `Ticket` so that sorting a `Vec<Ticket>` in **ascending** order puts:
+
+1. higher `severity` first (severity 1 is low, 4 is critical);
+2. for equal severity, the **older** ticket first (smaller `opened_at`);
+3. for equal severity and age, the smaller `id` first.
+
+Every field takes part in the comparison, so the derived `PartialEq` and `Eq` agree with your `Ord`.
+
+@@starter
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ticket {
+    id: u32,
+    severity: u8,
+    opened_at: u64,
+}
+
+impl Ord for Ticket {
+    fn cmp(&self, other: &Self) -> Ordering {
+        todo!()
+    }
+}
+
+impl PartialOrd for Ticket {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        todo!()
+    }
+}
+
+@@solution
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ticket {
+    id: u32,
+    severity: u8,
+    opened_at: u64,
+}
+
+impl Ord for Ticket {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .severity
+            .cmp(&self.severity)
+            .then(self.opened_at.cmp(&other.opened_at))
+            .then(self.id.cmp(&other.id))
+    }
+}
+
+impl PartialOrd for Ticket {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+@@tests
+fn t(id: u32, severity: u8, opened_at: u64) -> Ticket {
+    Ticket { id, severity, opened_at }
+}
+
+/// Higher severity first, then older first
+#[test]
+fn sorts() {
+    let mut queue = vec![t(1, 2, 100), t(2, 4, 300), t(3, 2, 50), t(4, 4, 200)];
+    queue.sort();
+    let ids: Vec<u32> = queue.iter().map(|x| x.id).collect();
+    assert_eq!(ids, vec![4, 2, 3, 1]);
+}
+
+/// The id breaks exact ties
+#[test]
+fn ties() {
+    let mut queue = vec![t(9, 3, 10), t(5, 3, 10)];
+    queue.sort();
+    assert_eq!(queue[0].id, 5);
+}
+
+/// Ordering agrees with equality
+#[test]
+fn consistent() {
+    assert_eq!(t(1, 2, 3).cmp(&t(1, 2, 3)), Ordering::Equal);
+    assert_ne!(t(1, 2, 3).cmp(&t(2, 2, 3)), Ordering::Equal);
+    assert!(t(1, 4, 900) < t(2, 1, 1));
+    assert_eq!(t(1, 4, 900).partial_cmp(&t(2, 1, 1)), Some(Ordering::Less));
+}
+
+/// min() finds the next ticket to work on
+#[test]
+fn next_ticket() {
+    let queue = [t(1, 1, 5), t(2, 3, 9), t(3, 3, 7)];
+    assert_eq!(queue.iter().min().map(|x| x.id), Some(3));
+}
+
+@@hint
+Compare `other.severity` with `self.severity` (the reverse order puts higher severities first), then chain the other comparisons with `.then(...)`: `.then(self.opened_at.cmp(&other.opened_at))`.
+
+@@hint
+`partial_cmp` should agree with `cmp`, so it's one line: `Some(self.cmp(other))`.
 :::
 
 :::quiz prust-traits-check Quick check

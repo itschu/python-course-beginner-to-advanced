@@ -145,61 +145,61 @@ Simple values that live entirely on the stack, such as integers, floats, bools, 
 Ownership exercises are mostly about making code compile. Read each compiler error: it tells you what moved and where.
 
 :::exercise rust-fix-move Fix the move
-`describe` takes ownership of the `String`, so `main`-style code that uses the team name afterwards fails.
+A hospital system hands a patient's record ID from one ward's software to another. `describe` takes ownership of the ID, so any code that wants to use the ID afterwards fails.
 
-Change `describe` so it takes a `String` **and gives it back** together with the description, as a tuple `(String, String)`: the original team name first, then the text `"<team> has <n> letters"`.
+Change `describe` so it takes a `String` **and gives it back** together with the description, as a tuple `(String, String)`: the original ID first, then the text `"<id> has <n> characters"`.
 
 @@starter
-fn describe(team: String) -> (String, String) {
+fn describe(id: String) -> (String, String) {
     todo!()
 }
 
 @@solution
-fn describe(team: String) -> (String, String) {
-    let text = format!("{} has {} letters", team, team.len());
-    (team, text)
+fn describe(id: String) -> (String, String) {
+    let text = format!("{} has {} characters", id, id.len());
+    (id, text)
 }
 
 @@tests
-/// Gives the name back and describes it
+/// Gives the ID back and describes it
 #[test]
-fn arsenal() {
-    let team = String::from("Arsenal");
-    let (team, text) = describe(team);
-    assert_eq!(team, "Arsenal");
-    assert_eq!(text, "Arsenal has 7 letters");
+fn patient_id() {
+    let id = String::from("NHS-4857");
+    let (id, text) = describe(id);
+    assert_eq!(id, "NHS-4857");
+    assert_eq!(text, "NHS-4857 has 8 characters");
 }
 
-/// Works for another team
+/// Works for another ID
 #[test]
-fn spurs() {
-    let (team, text) = describe(String::from("Spurs"));
-    assert_eq!((team.as_str(), text.as_str()), ("Spurs", "Spurs has 5 letters"));
+fn short_id() {
+    let (id, text) = describe(String::from("W12"));
+    assert_eq!((id.as_str(), text.as_str()), ("W12", "W12 has 3 characters"));
 }
 
 @@hint
-Build the text first with `format!`, using `team.len()`. Then return `(team, text)`: the String moves back out to the caller.
+Build the text first with `format!`, using `id.len()`. Then return `(id, text)`: the String moves back out to the caller.
 :::
 
 :::exercise rust-clone-teams Keep a backup
-Write `with_backup(teams: Vec<String>) -> (Vec<String>, Vec<String>)` that returns the original list and an independent copy of it, so that changing one doesn't affect the other.
+Before a network engineer edits a server's firewall rules, the tool keeps a copy so the change can be rolled back. Write `with_backup(rules: Vec<String>) -> (Vec<String>, Vec<String>)` that returns the original list and an independent copy of it, so that changing one doesn't affect the other.
 
 @@starter
-fn with_backup(teams: Vec<String>) -> (Vec<String>, Vec<String>) {
+fn with_backup(rules: Vec<String>) -> (Vec<String>, Vec<String>) {
     todo!()
 }
 
 @@solution
-fn with_backup(teams: Vec<String>) -> (Vec<String>, Vec<String>) {
-    let backup = teams.clone();
-    (teams, backup)
+fn with_backup(rules: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let backup = rules.clone();
+    (rules, backup)
 }
 
 @@tests
 /// Returns two equal lists
 #[test]
 fn equal() {
-    let (a, b) = with_backup(vec!["Arsenal".to_string(), "Chelsea".to_string()]);
+    let (a, b) = with_backup(vec!["allow 443".to_string(), "deny all".to_string()]);
     assert_eq!(a, b);
     assert_eq!(a.len(), 2);
 }
@@ -207,14 +207,14 @@ fn equal() {
 /// Changing the original doesn't change the backup
 #[test]
 fn independent() {
-    let (mut a, b) = with_backup(vec!["Arsenal".to_string()]);
-    a.push("Spurs".to_string());
-    a[0].push_str(" FC");
-    assert_eq!(b, vec!["Arsenal".to_string()]);
+    let (mut a, b) = with_backup(vec!["allow 443".to_string()]);
+    a.push("allow 22".to_string());
+    a[0].push_str(" from 10.0.0.0/8");
+    assert_eq!(b, vec!["allow 443".to_string()]);
 }
 
 @@hint
-`teams.clone()` copies the vector and every `String` inside it.
+`rules.clone()` copies the vector and every `String` inside it.
 :::
 
 :::quiz rust-ownership-check Quick check

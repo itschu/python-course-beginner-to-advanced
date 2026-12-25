@@ -136,6 +136,55 @@ Every number the network uses is visible: 8 + 4 weights and biases in the hidden
 Hand-written backward passes are easy to get subtly wrong. Professionals check them with **finite differences**: nudge one weight by ε, measure how the loss changes, and compare `(L(w+ε) − L(w−ε)) / 2ε` with your gradient. If they disagree beyond about 1e-6, there's a bug.
 :::
 
+## From a toy to real training
+
+The XOR network trains on all four examples at once, from hand-picked starting weights, with plain gradient descent. Real training changes three things.
+
+**Random initialisation, at the right scale.** If every weight starts equal, every hidden unit computes the same thing and receives the same gradient, so they never become different. Weights start random, scaled to the layer's size so activations neither vanish nor explode as they pass through many layers. For ReLU layers, **He initialisation** draws from a normal distribution with standard deviation √(2 / fan_in), where fan_in is the number of inputs to the layer; PyTorch's `kaiming_normal_` does exactly this. Biases usually start at 0.
+
+**Mini-batches.** Real datasets have millions of rows. Each step uses a random **mini-batch** (32 to 512 rows is typical): a noisy but cheap estimate of the full gradient. One pass over all the data in shuffled batches is an **epoch**; shuffle again each epoch so batches differ.
+
+**Momentum.** Plain gradient descent zig-zags across narrow valleys of the loss. Momentum keeps a running velocity, so steps in a consistent direction build up speed and oscillations cancel out:
+
+$$
+v \leftarrow \beta v - \eta\, g, \qquad w \leftarrow w + v
+$$
+
+with β around 0.9. Adam, the default optimiser in most deep learning, adds a per-parameter step size on top of this idea.
+
+Here's momentum against plain gradient descent on a long, narrow valley, `loss = 0.5 × (w₀² + 50 w₁²)`, with the same learning rate:
+
+```rust
+/// Gradient of 0.5 * (w0^2 + 50 * w1^2): a valley 50 times steeper across than along.
+fn gradient(w: [f64; 2]) -> [f64; 2] {
+    [w[0], 50.0 * w[1]]
+}
+
+fn steps_to_converge(beta: f64, lr: f64) -> usize {
+    let mut w = [10.0, 1.0];
+    let mut v = [0.0, 0.0];
+    for step in 1..=10_000 {
+        let g = gradient(w);
+        for i in 0..2 {
+            v[i] = beta * v[i] - lr * g[i];
+            w[i] += v[i];
+        }
+        if w[0].abs() < 1e-3 && w[1].abs() < 1e-3 {
+            return step;
+        }
+    }
+    10_000
+}
+
+fn main() {
+    let lr = 0.035;   // any bigger and plain descent diverges across the steep direction
+    println!("plain gradient descent: {} steps", steps_to_converge(0.0, lr));
+    println!("momentum (beta = 0.9):  {} steps", steps_to_converge(0.9, lr));
+}
+```
+
+The learning rate is capped by the steep direction (above 0.04, plain descent overshoots and diverges), which makes progress along the shallow direction slow. Momentum lets the shallow direction build up speed.
+
 ## Practice
 
 :::exercise rml-dense-layer A dense layer
@@ -355,6 +404,147 @@ fn dead_units() {
 
 @@hint
 Start with `let (z1, h, p) = self.forward(x); let d2 = p - y;`. Then fill each field in a loop over the hidden units.
+:::
+
+:::exercise rml-momentum-batches Mini-batches and momentum
+Write the two pieces a training loop needs:
+
+- `batches(n: usize, batch_size: usize, seed: u64) -> Vec<Vec<usize>>`: shuffle the indices `0..n` with the provided `XorShift` (a **Fisher-Yates** shuffle: for `i` from `n - 1` down to 1, swap index `i` with index `rng.below(i + 1)`), then cut them into batches of `batch_size`; the last batch may be smaller. The same seed must give the same batches.
+- `Momentum::step(&mut self, params: &mut [f64], grads: &[f64])`: for each parameter, `velocity = beta * velocity - lr * grad`, then `param += velocity`. The velocity starts at zero, one value per parameter.
+
+@@starter
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A number in 0..n.
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn batches(n: usize, batch_size: usize, seed: u64) -> Vec<Vec<usize>> {
+    todo!()
+}
+
+struct Momentum {
+    lr: f64,
+    beta: f64,
+    velocity: Vec<f64>,
+}
+
+impl Momentum {
+    fn new(lr: f64, beta: f64, n_params: usize) -> Momentum {
+        Momentum { lr, beta, velocity: vec![0.0; n_params] }
+    }
+
+    fn step(&mut self, params: &mut [f64], grads: &[f64]) {
+        todo!()
+    }
+}
+
+@@solution
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A number in 0..n.
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn batches(n: usize, batch_size: usize, seed: u64) -> Vec<Vec<usize>> {
+    let mut rng = XorShift(seed);
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = rng.below(i + 1);
+        order.swap(i, j);
+    }
+    order.chunks(batch_size).map(|c| c.to_vec()).collect()
+}
+
+struct Momentum {
+    lr: f64,
+    beta: f64,
+    velocity: Vec<f64>,
+}
+
+impl Momentum {
+    fn new(lr: f64, beta: f64, n_params: usize) -> Momentum {
+        Momentum { lr, beta, velocity: vec![0.0; n_params] }
+    }
+
+    fn step(&mut self, params: &mut [f64], grads: &[f64]) {
+        for ((p, v), g) in params.iter_mut().zip(self.velocity.iter_mut()).zip(grads) {
+            *v = self.beta * *v - self.lr * g;
+            *p += *v;
+        }
+    }
+}
+
+@@tests
+/// Every index appears exactly once, in batches of the right size
+#[test]
+fn covers_everything() {
+    let b = batches(10, 4, 42);
+    assert_eq!(b.iter().map(|x| x.len()).collect::<Vec<_>>(), vec![4, 4, 2]);
+    let mut all: Vec<usize> = b.concat();
+    all.sort();
+    assert_eq!(all, (0..10).collect::<Vec<_>>());
+}
+
+/// The order is shuffled, and the same seed repeats it
+#[test]
+fn shuffled_and_reproducible() {
+    let a = batches(100, 10, 7);
+    assert_eq!(a, batches(100, 10, 7));
+    assert_ne!(a.concat(), (0..100).collect::<Vec<_>>(), "the indices should be shuffled");
+    assert_ne!(a, batches(100, 10, 8), "a different seed should give different batches");
+    assert_eq!(batches(0, 5, 1), Vec::<Vec<usize>>::new());
+}
+
+/// Two momentum steps by hand
+#[test]
+fn momentum_steps() {
+    let mut opt = Momentum::new(0.1, 0.9, 2);
+    let mut params = [1.0, -2.0];
+    opt.step(&mut params, &[1.0, 0.0]);
+    assert!((params[0] - 0.9).abs() < 1e-12 && params[1] == -2.0);
+    opt.step(&mut params, &[1.0, 0.0]);
+    // velocity = 0.9 * -0.1 - 0.1 * 1.0 = -0.19
+    assert!((params[0] - 0.71).abs() < 1e-12, "{params:?}");
+}
+
+/// With beta = 0 it's plain gradient descent
+#[test]
+fn plain_descent() {
+    let mut opt = Momentum::new(0.5, 0.0, 1);
+    let mut w = [4.0];
+    for _ in 0..3 {
+        let g = [2.0 * w[0]];          // gradient of w^2
+        opt.step(&mut w, &g);
+    }
+    assert_eq!(w[0], 0.0);
+}
+
+@@hint
+Shuffle a `Vec` of `0..n` in place with `order.swap(i, rng.below(i + 1))` for `i` in `(1..n).rev()`, then `order.chunks(batch_size)` gives the batches.
+
+@@hint
+In `step`, zip the three sequences: `params.iter_mut().zip(self.velocity.iter_mut()).zip(grads)` gives `((p, v), g)` for each parameter.
 :::
 
 :::quiz rml-nn-check Quick check

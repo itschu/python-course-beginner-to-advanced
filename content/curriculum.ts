@@ -1228,8 +1228,8 @@ export const phases: PhaseMeta[] = [
       "Talk to sensors over I2C, SPI, UART, CAN and Modbus, and debug the bus when it fails",
       "Control a motor with a tuned PID loop",
       "Explain how embedded Rust goes from registers to HALs to embedded-hal drivers",
-      "Share data safely between interrupts and tasks, with no heap and no panics",
-      "Update firmware safely in the field, and secure a connected device",
+      "Share data safely between interrupts, DMA and tasks, and reason about real-time scheduling and priorities",
+      "Update firmware safely in the field, connect devices over MQTT and BLE, and secure them",
       "Build and flash firmware with probe-rs and Embassy on a real board",
     ],
     resources: [

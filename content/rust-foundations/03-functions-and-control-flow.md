@@ -11,18 +11,18 @@ language: rust
 A Rust function lists the type of every parameter and of the return value. Python type hints are optional suggestions; in Rust they're required and enforced:
 
 ```rust
-fn implied_probability(odds: f64) -> f64 {
-    1.0 / odds
+fn with_vat(net: f64) -> f64 {
+    net * 1.2
 }
 
-fn print_line(team: &str, odds: f64) {        // no -> means it returns nothing
-    println!("{team}: {:.1}%", implied_probability(odds) * 100.0);
+fn print_line(item: &str, net: f64) {        // no -> means it returns nothing
+    println!("{item}: {:.2} including VAT", with_vat(net));
 }
 
 fn main() {
-    print_line("Home", 2.1);
-    print_line("Draw", 3.4);
-    print_line("Away", 3.6);
+    print_line("Kettle", 24.99);
+    print_line("Toaster", 31.50);
+    print_line("Mug", 4.25);
 }
 ```
 
@@ -32,15 +32,15 @@ Functions can be defined in any order: `main` can call a function written below 
 
 This is the idea that makes Rust code look different from Python. Almost everything in Rust is an **expression**: it produces a value. A **statement** performs an action and produces nothing. Adding `;` to the end of an expression turns it into a statement.
 
-The last expression of a block `{ ... }` is the block's value. That's why the function above has no `return`: its body is the expression `1.0 / odds`.
+The last expression of a block `{ ... }` is the block's value. That's why the function above has no `return`: its body is the expression `net * 1.2`.
 
 ```rust
 fn main() {
-    let margin = {
-        let total = 1.0 / 2.1 + 1.0 / 3.4 + 1.0 / 3.6;
-        total - 1.0                      // no semicolon: the block's value
+    let average_ms = {
+        let total = 38.0 + 41.0 + 120.0;
+        total / 3.0                      // no semicolon: the block's value
     };
-    println!("Bookmaker margin: {:.2}%", margin * 100.0);
+    println!("Average latency: {average_ms:.1} ms");
 }
 ```
 
@@ -61,17 +61,19 @@ The error says `expected i32, found ()`. `()` is called the **unit type**: the "
 You *can* use `return` to leave a function early, just like Python:
 
 ```rust
-fn kelly_fraction(probability: f64, odds: f64) -> f64 {
-    let edge = probability * odds - 1.0;
-    if edge <= 0.0 {
-        return 0.0;       // no edge: don't bet
+// How long to wait before retrying a failed network request:
+// 100 ms, then 200, 400, 800, ... but never more than 30 seconds.
+fn backoff_ms(attempt: u32) -> u64 {
+    if attempt >= 9 {
+        return 30_000;    // 100 × 2⁹ would be over the cap: stop growing
     }
-    edge / (odds - 1.0)
+    100 * 2_u64.pow(attempt)
 }
 
 fn main() {
-    println!("{:.3}", kelly_fraction(0.55, 2.0));
-    println!("{:.3}", kelly_fraction(0.40, 2.0));
+    for attempt in [0, 1, 2, 8, 9, 40] {
+        println!("attempt {attempt}: wait {} ms", backoff_ms(attempt));
+    }
 }
 ```
 
@@ -81,14 +83,13 @@ fn main() {
 
 ```rust
 fn main() {
-    let home_goals = 2;
-    let away_goals = 2;
-    if home_goals > away_goals {
-        println!("Home win");
-    } else if home_goals == away_goals {
-        println!("Draw");
+    let tyre_kpa = 205;               // a tyre-pressure sensor reading
+    if tyre_kpa < 180 {
+        println!("Low pressure: check the tyre");
+    } else if tyre_kpa > 260 {
+        println!("Over-inflated");
     } else {
-        println!("Away win");
+        println!("Pressure OK");
     }
 }
 ```
@@ -97,8 +98,8 @@ Because `if` is an expression, it can produce a value, which replaces Python's `
 
 ```rust
 fn main() {
-    let goals = 3;
-    let label = if goals > 2 { "over 2.5" } else { "under 2.5" };
+    let cpu_percent = 93;
+    let label = if cpu_percent > 90 { "alert" } else { "ok" };
     println!("{label}");
 }
 ```
@@ -113,16 +114,16 @@ Rust has three loops.
 
 ```rust
 fn main() {
-    let mut bankroll = 100.0;
-    let mut bets = 0;
-    let rounds = loop {
-        bankroll *= 0.9;          // lose 10% each bet
-        bets += 1;
-        if bankroll < 50.0 {
-            break bets;           // the loop's value
+    let mut charge = 100.0;
+    let mut hours = 0;
+    let hours_to_half = loop {
+        charge *= 0.9;            // the battery loses 10% of its charge each hour
+        hours += 1;
+        if charge < 50.0 {
+            break hours;          // the loop's value
         }
     };
-    println!("Below half after {rounds} bets ({bankroll:.2} left)");
+    println!("Below half after {hours_to_half} hours ({charge:.2}% left)");
 }
 ```
 
@@ -137,7 +138,7 @@ fn main() {
         println!("{countdown}...");
         countdown -= 1;
     }
-    println!("Kick-off!");
+    println!("Lift-off!");
 }
 ```
 
@@ -158,9 +159,9 @@ fn main() {
     }
     println!();
 
-    let teams = ["Arsenal", "Chelsea", "Spurs"];
-    for (i, team) in teams.iter().enumerate() {
-        println!("{}. {team}", i + 1);
+    let servers = ["web-1", "web-2", "db-1"];
+    for (i, server) in servers.iter().enumerate() {
+        println!("{}. {server}", i + 1);
     }
 }
 ```
@@ -169,10 +170,11 @@ fn main() {
 
 ```rust
 fn main() {
-    'search: for home in 0..5 {
-        for away in 0..5 {
-            if home + away == 7 && home > away {
-                println!("First score with 7 goals and a home win: {home}-{away}");
+    // Find the first box size (width × height) with an area of 24 that is wider than it is tall.
+    'search: for width in 1..10 {
+        for height in 1..10 {
+            if width * height == 24 && width > height {
+                println!("First fit: {width} × {height}");
                 break 'search;
             }
         }
@@ -182,46 +184,78 @@ fn main() {
 
 ## Practice
 
-:::exercise rust-match-result Match result
-Write `result(home_goals: u32, away_goals: u32) -> char` that returns `'H'` for a home win, `'D'` for a draw and `'A'` for an away win.
+:::exercise rust-status-class HTTP status classes
+Every HTTP response has a three-digit status code, and the first digit says what kind of answer it is. Write `status_class(code: u16) -> &'static str` that returns:
+
+- `"informational"` for 100 to 199
+- `"success"` for 200 to 299
+- `"redirect"` for 300 to 399
+- `"client error"` for 400 to 499
+- `"server error"` for 500 to 599
+- `"invalid"` for anything else
+
+(`&'static str` is the type of a piece of text written directly in your program, like `"success"`. [Strings and text](/learn/rust-foundations/strings) explains it.)
 
 @@starter
-fn result(home_goals: u32, away_goals: u32) -> char {
+fn status_class(code: u16) -> &'static str {
     todo!()
 }
 
 @@solution
-fn result(home_goals: u32, away_goals: u32) -> char {
-    if home_goals > away_goals {
-        'H'
-    } else if home_goals == away_goals {
-        'D'
+fn status_class(code: u16) -> &'static str {
+    if code < 100 || code > 599 {
+        "invalid"
+    } else if code < 200 {
+        "informational"
+    } else if code < 300 {
+        "success"
+    } else if code < 400 {
+        "redirect"
+    } else if code < 500 {
+        "client error"
     } else {
-        'A'
+        "server error"
     }
 }
 
 @@tests
-/// 2-1 is a home win
+/// 200 and 204 are successes
 #[test]
-fn home() {
-    assert_eq!(result(2, 1), 'H');
+fn success() {
+    assert_eq!(status_class(200), "success");
+    assert_eq!(status_class(204), "success");
 }
 
-/// 0-0 is a draw
+/// 404 is the client's fault, 503 the server's
 #[test]
-fn draw() {
-    assert_eq!(result(0, 0), 'D');
+fn errors() {
+    assert_eq!(status_class(404), "client error");
+    assert_eq!(status_class(503), "server error");
 }
 
-/// 1-3 is an away win
+/// The edges of each range
 #[test]
-fn away() {
-    assert_eq!(result(1, 3), 'A');
+fn edges() {
+    assert_eq!(status_class(100), "informational");
+    assert_eq!(status_class(299), "success");
+    assert_eq!(status_class(300), "redirect");
+    assert_eq!(status_class(499), "client error");
+    assert_eq!(status_class(599), "server error");
+}
+
+/// Codes outside 100-599 are invalid
+#[test]
+fn invalid() {
+    assert_eq!(status_class(0), "invalid");
+    assert_eq!(status_class(99), "invalid");
+    assert_eq!(status_class(600), "invalid");
 }
 
 @@hint
-Use `if` / `else if` / `else` as the whole function body, with a `char` literal like `'H'` (single quotes) in each branch and no semicolons.
+Check the invalid codes first: `if code < 100 || code > 599 { "invalid" }`. Then an `else if` chain where each branch only needs an upper limit, because the earlier branches already handled everything below it.
+
+@@hint
+Every branch is a string literal with no semicolon, so the whole `if` is the function's value.
 :::
 
 :::exercise rust-sum-of-squares Sum of squares

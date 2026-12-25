@@ -325,7 +325,7 @@ A small helper `fn class_index(outcome: char) -> usize` maps `'A'`, `'D'`, `'H'`
 Your Rust code now reproduces the Python pipeline exactly: same features, same model, same metric. From here you could:
 
 - read `matches.csv` in Rust (the `csv` crate), compute features for the whole test season, and confirm you get the same test log loss as Python,
-- serve `predict_proba` from an axum service ([Deploying models in Rust](/learn/rust-for-ml/deploying-models-in-rust)),
+- serve `predict_proba` from an axum service with a version, check values, a latency budget and a parity test in CI ([Serving models in production](/learn/rust-for-ml/serving-models-in-production)),
 - or convert it to fixed-point integers and run it on a microcontroller, which is exactly what Phase 14 does with a gesture model.
 
 The workflow is always the same: **train in Python, export the numbers and a few check values, re-implement the forward pass, and test the two against each other.**

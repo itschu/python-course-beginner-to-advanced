@@ -1,7 +1,7 @@
 ---
 title: Closures and iterators
-summary: Anonymous functions that capture their environment, iterator adapters that replace most loops, and implementing Iterator for your own types.
-minutes: 55
+summary: Anonymous functions that capture their environment, storing and returning closures, iterator adapters that replace most loops, and making your own types iterable.
+minutes: 75
 kind: lesson
 language: rust
 ---
@@ -12,15 +12,15 @@ A **closure** is an anonymous function, like a Python `lambda` but allowed to co
 
 ```rust
 fn main() {
-    let implied = |odds: f64| 1.0 / odds;
+    let with_vat = |pence: u64| pence * 6 / 5;
     let add = |a, b| a + b;                  // types inferred from use
-    let describe = |team: &str, odds: f64| {
-        let p = implied(odds);
-        format!("{team}: {:.1}%", p * 100.0)
+    let describe = |item: &str, pence: u64| {
+        let gross = with_vat(pence);
+        format!("{item}: £{}.{:02}", gross / 100, gross % 100)
     };
-    println!("{}", implied(2.0));
+    println!("{}", with_vat(1_000));
     println!("{}", add(2, 3));
-    println!("{}", describe("Arsenal", 2.5));
+    println!("{}", describe("Desk lamp", 2_495));
 }
 ```
 
@@ -28,9 +28,9 @@ Closures **capture** variables from their surroundings:
 
 ```rust
 fn main() {
-    let margin = 0.05;
-    let fair = |odds: f64| odds * (1.0 + margin);     // borrows margin
-    println!("{:.3}", fair(2.0));
+    let surcharge = 0.05;
+    let with_surcharge = |price: f64| price * (1.0 + surcharge);   // borrows surcharge
+    println!("{:.3}", with_surcharge(2.0));
 
     let mut count = 0;
     let mut record = || count += 1;                   // mutably borrows count
@@ -38,7 +38,7 @@ fn main() {
     record();
     println!("recorded {count}");
 
-    let name = String::from("Arsenal");
+    let name = String::from("warehouse-7");
     let owns = move || name.len();                    // move: the closure takes ownership of name
     println!("{}", owns());
 }
@@ -151,16 +151,16 @@ You might expect all those closures to be slower than a hand-written loop. They 
 
 ```rust
 fn main() {
-    let profits = [10.0, -5.0, 20.0, -15.0, 5.0];
-    let final_bank = profits.iter().fold(100.0, |bank, p| bank + p);
-    let history: Vec<f64> = profits
+    let movements = [40, -15, 25, -60, 10];          // stock in (+) and out (-)
+    let final_stock = movements.iter().fold(100, |stock, m| stock + m);
+    let history: Vec<i32> = movements
         .iter()
-        .scan(100.0, |bank, p| {
-            *bank += p;
-            Some(*bank)
+        .scan(100, |stock, m| {
+            *stock += m;
+            Some(*stock)
         })
         .collect();
-    println!("{final_bank} {history:?}");
+    println!("{final_stock} {history:?}");
 
     let prices = [1.10, 1.12, 1.11, 1.15];
     let returns: Vec<f64> = prices.windows(2).map(|w| w[1] / w[0] - 1.0).collect();
@@ -198,79 +198,183 @@ fn main() {
 
 `type Item = u64;` is an **associated type**: part of the trait that each implementor fills in.
 
+## Storing and returning closures
+
+Every closure has its own unique, unnameable type. That's why functions *take* closures with `impl Fn(...)` or a generic. To *return* one, use `impl Fn` too; to store closures of different kinds together, box them as `Box<dyn Fn(...)>`:
+
+```rust
+// Returns a closure: each call builds a different discount rule.
+fn percent_off(percent: u64) -> impl Fn(u64) -> u64 {
+    move |pence| pence * (100 - percent) / 100
+}
+
+fn main() {
+    // Different closure types in one Vec: box them as trait objects.
+    let rules: Vec<(&str, Box<dyn Fn(u64) -> u64>)> = vec![
+        ("10% off", Box::new(percent_off(10))),
+        ("£5 off over £50", Box::new(|pence| if pence >= 5_000 { pence - 500 } else { pence })),
+        ("free item", Box::new(|_| 0)),
+    ];
+    for (name, rule) in &rules {
+        println!("{name:>16}: {} -> {}", 6_000, rule(6_000));
+    }
+
+    // Applying the rules one after another is a fold over the list.
+    let after_all_but_last = rules[..2].iter().fold(6_000, |price, (_, rule)| rule(price));
+    println!("10% then £5: {after_all_but_last}");
+}
+```
+
+`move` is required in `percent_off`: the closure outlives the function call, so it must own `percent` rather than borrow it. A rule engine, a middleware chain or an event handler registry is often exactly this: a `Vec<Box<dyn Fn...>>`.
+
+## More adapters worth knowing
+
+```rust
+fn main() {
+    // flat_map: each item produces several, flattened into one sequence
+    let orders = [vec!["lamp", "bulb"], vec![], vec!["desk"]];
+    let items: Vec<&str> = orders.iter().flat_map(|o| o.iter().copied()).collect();
+    println!("{items:?}");
+
+    // chunk_by on slices: group runs of neighbouring items
+    let statuses = [200, 200, 500, 503, 200, 404];
+    let runs: Vec<&[u16]> = statuses.chunk_by(|a, b| (a / 100) == (b / 100)).collect();
+    println!("{runs:?}");
+
+    // peekable: look at the next item without taking it
+    let mut readings = [3, 3, 3, 7, 7, 2].into_iter().peekable();
+    while let Some(value) = readings.next() {
+        let mut count = 1;
+        while readings.peek() == Some(&value) {
+            readings.next();
+            count += 1;
+        }
+        print!("{value}x{count} ");
+    }
+    println!();
+
+    // try_fold: a fold that can stop with an error
+    let lines = ["120", "80", "x5", "40"];
+    let total: Result<u32, String> = lines.iter().try_fold(0u32, |sum, line| {
+        let n: u32 = line.parse().map_err(|_| format!("bad number {line:?}"))?;
+        sum.checked_add(n).ok_or("total overflowed".to_string())
+    });
+    println!("{total:?}");
+
+    // min_by_key / max_by_key, and partition
+    let parcels: [(&str, u32); 3] = [("DPX1", 1_250), ("DPX2", 31_000), ("DPX3", 400)];
+    println!("{:?}", parcels.iter().max_by_key(|(_, grams)| *grams));
+    let (heavy, light): (Vec<(&str, u32)>, Vec<(&str, u32)>) = parcels.iter().partition(|(_, grams)| *grams > 1_000);
+    println!("heavy {heavy:?}, light {light:?}");
+}
+```
+
+`chunk_by` is the iterator version of Python's `itertools.groupby` for slices: it groups *neighbouring* items, so sort first if you want all equal items together. `try_fold` stops at the first `Err` (or `None`), which makes it the natural way to total, validate or parse a sequence in one pass.
+
+## Making your own types work with for loops
+
+`for x in collection` calls `IntoIterator::into_iter(collection)`. To let users loop over your type, implement `IntoIterator`, usually for a reference to it so the loop borrows:
+
+```rust
+struct Route {
+    stops: Vec<String>,
+}
+
+impl<'a> IntoIterator for &'a Route {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.stops.iter()
+    }
+}
+
+fn main() {
+    let route = Route { stops: vec!["Depot".into(), "LS1 4AP".into(), "LS6 2QT".into()] };
+    for stop in &route {                       // works because of the impl above
+        print!("{stop} -> ");
+    }
+    println!("back to depot");
+    let count = (&route).into_iter().count();
+    println!("{count} stops");
+}
+```
+
+Here the iterator type is the slice's own iterator, so there's nothing new to write. When a type yields computed items, write a struct that implements `Iterator` (as `Fibonacci` does above) and return it from `into_iter`.
+
 ## Practice
 
-:::exercise prust-iter-stats Season stats with iterators
-`matches` holds `(home_goals, away_goals)` pairs. Using iterator methods (no `for` loops), write:
+:::exercise prust-iter-stats Delivery statistics with iterators
+A courier depot records each day as `(delivered, failed)` parcel counts. Using iterator methods (no `for` loops), write:
 
-- `total_goals(matches: &[(u32, u32)]) -> u32`
-- `home_win_rate(matches: &[(u32, u32)]) -> f64`: the fraction of home wins (0.0 for no matches)
-- `high_scoring(matches: &[(u32, u32)], min_goals: u32) -> Vec<usize>`: the indexes of matches with at least `min_goals` goals
+- `total_parcels(days: &[(u32, u32)]) -> u32`: delivered plus failed, over all days
+- `perfect_day_rate(days: &[(u32, u32)]) -> f64`: the fraction of days with no failures (0.0 for no days)
+- `busy_days(days: &[(u32, u32)], min_parcels: u32) -> Vec<usize>`: the indexes of days that handled at least `min_parcels` parcels in total
 
 @@starter
-fn total_goals(matches: &[(u32, u32)]) -> u32 {
+fn total_parcels(days: &[(u32, u32)]) -> u32 {
     todo!()
 }
 
-fn home_win_rate(matches: &[(u32, u32)]) -> f64 {
+fn perfect_day_rate(days: &[(u32, u32)]) -> f64 {
     todo!()
 }
 
-fn high_scoring(matches: &[(u32, u32)], min_goals: u32) -> Vec<usize> {
+fn busy_days(days: &[(u32, u32)], min_parcels: u32) -> Vec<usize> {
     todo!()
 }
 
 @@solution
-fn total_goals(matches: &[(u32, u32)]) -> u32 {
-    matches.iter().map(|(h, a)| h + a).sum()
+fn total_parcels(days: &[(u32, u32)]) -> u32 {
+    days.iter().map(|(delivered, failed)| delivered + failed).sum()
 }
 
-fn home_win_rate(matches: &[(u32, u32)]) -> f64 {
-    if matches.is_empty() {
+fn perfect_day_rate(days: &[(u32, u32)]) -> f64 {
+    if days.is_empty() {
         return 0.0;
     }
-    let wins = matches.iter().filter(|(h, a)| h > a).count();
-    wins as f64 / matches.len() as f64
+    let perfect = days.iter().filter(|(_, failed)| *failed == 0).count();
+    perfect as f64 / days.len() as f64
 }
 
-fn high_scoring(matches: &[(u32, u32)], min_goals: u32) -> Vec<usize> {
-    matches
-        .iter()
+fn busy_days(days: &[(u32, u32)], min_parcels: u32) -> Vec<usize> {
+    days.iter()
         .enumerate()
-        .filter(|(_, (h, a))| h + a >= min_goals)
+        .filter(|(_, (delivered, failed))| delivered + failed >= min_parcels)
         .map(|(i, _)| i)
         .collect()
 }
 
 @@tests
-const SEASON: [(u32, u32); 4] = [(2, 1), (0, 0), (3, 3), (1, 2)];
+const WEEK: [(u32, u32); 4] = [(120, 3), (95, 0), (210, 12), (60, 0)];
 
-/// Total goals
+/// Total parcels handled
 #[test]
 fn total() {
-    assert_eq!(total_goals(&SEASON), 12);
+    assert_eq!(total_parcels(&WEEK), 500);
+    assert_eq!(total_parcels(&[]), 0);
 }
 
-/// Home win rate
+/// Fraction of days with no failed deliveries
 #[test]
 fn rate() {
-    assert_eq!(home_win_rate(&SEASON), 0.25);
-    assert_eq!(home_win_rate(&[]), 0.0);
+    assert_eq!(perfect_day_rate(&WEEK), 0.5);
+    assert_eq!(perfect_day_rate(&[]), 0.0);
 }
 
-/// Indexes of high-scoring matches
+/// Indexes of busy days
 #[test]
-fn high() {
-    assert_eq!(high_scoring(&SEASON, 3), vec![0, 2, 3]);
-    assert_eq!(high_scoring(&SEASON, 6), vec![2]);
+fn busy() {
+    assert_eq!(busy_days(&WEEK, 100), vec![0, 2]);
+    assert_eq!(busy_days(&WEEK, 222), vec![2]);
+    assert!(busy_days(&WEEK, 1_000).is_empty());
 }
 
+@@hint
+`days.iter().map(|(delivered, failed)| delivered + failed).sum()`. Closures can destructure tuples in their parameters.
 
 @@hint
-`matches.iter().map(|(h, a)| h + a).sum()`. Closures can destructure tuples in their parameters.
-
-@@hint
-For `high_scoring`: `.enumerate()`, then `.filter(|(_, (h, a))| h + a >= min_goals)`, then `.map(|(i, _)| i)`, then `.collect()`.
+For `busy_days`: `.enumerate()`, then `.filter(|(_, (delivered, failed))| delivered + failed >= min_parcels)`, then `.map(|(i, _)| i)`, then `.collect()`.
 :::
 
 :::exercise prust-iter-impl A countdown iterator
@@ -351,6 +455,112 @@ fn launch() {
 `Countdown::new(from).map(|n| format!("{n}...")).collect::<String>()` builds the first part.
 :::
 
+:::exercise prust-iter-rules A pricing rule engine
+A shop's pricing service applies discount rules in order. Each rule is a closure from a price in pence to a new price.
+
+- `percent_off(percent: u64) -> impl Fn(u64) -> u64`: takes `percent`% off, rounding down to the penny.
+- `amount_off_over(threshold: u64, amount: u64) -> impl Fn(u64) -> u64`: if the price is at least `threshold`, take `amount` off (never going below 0); otherwise leave it.
+- `apply_all(price: u64, rules: &[Box<dyn Fn(u64) -> u64>]) -> u64`: apply every rule in order, using `fold`.
+- `parse_rule(text: &str) -> Option<Box<dyn Fn(u64) -> u64>>`: build a rule from text. `"10%"` is `percent_off(10)`; `"500 over 5000"` is `amount_off_over(5000, 500)`. Anything else, or a percentage over 100, is `None`.
+
+@@starter
+fn percent_off(percent: u64) -> impl Fn(u64) -> u64 {
+    move |price| todo!()
+}
+
+fn amount_off_over(threshold: u64, amount: u64) -> impl Fn(u64) -> u64 {
+    move |price| todo!()
+}
+
+fn apply_all(price: u64, rules: &[Box<dyn Fn(u64) -> u64>]) -> u64 {
+    todo!()
+}
+
+fn parse_rule(text: &str) -> Option<Box<dyn Fn(u64) -> u64>> {
+    todo!()
+}
+
+@@solution
+fn percent_off(percent: u64) -> impl Fn(u64) -> u64 {
+    move |price| price * (100 - percent) / 100
+}
+
+fn amount_off_over(threshold: u64, amount: u64) -> impl Fn(u64) -> u64 {
+    move |price| if price >= threshold { price.saturating_sub(amount) } else { price }
+}
+
+fn apply_all(price: u64, rules: &[Box<dyn Fn(u64) -> u64>]) -> u64 {
+    rules.iter().fold(price, |current, rule| rule(current))
+}
+
+fn parse_rule(text: &str) -> Option<Box<dyn Fn(u64) -> u64>> {
+    let text = text.trim();
+    if let Some(number) = text.strip_suffix('%') {
+        let percent: u64 = number.trim().parse().ok()?;
+        if percent > 100 {
+            return None;
+        }
+        return Some(Box::new(percent_off(percent)));
+    }
+    let (amount, threshold) = text.split_once(" over ")?;
+    let amount: u64 = amount.trim().parse().ok()?;
+    let threshold: u64 = threshold.trim().parse().ok()?;
+    Some(Box::new(amount_off_over(threshold, amount)))
+}
+
+@@tests
+/// Percentages round down to the penny
+#[test]
+fn percent() {
+    assert_eq!(percent_off(10)(6_000), 5_400);
+    assert_eq!(percent_off(15)(999), 849);
+    assert_eq!(percent_off(0)(999), 999);
+    assert_eq!(percent_off(100)(999), 0);
+}
+
+/// Amount off only above the threshold, never below zero
+#[test]
+fn amount() {
+    let rule = amount_off_over(5_000, 500);
+    assert_eq!(rule(6_000), 5_500);
+    assert_eq!(rule(5_000), 4_500);
+    assert_eq!(rule(4_999), 4_999);
+    assert_eq!(amount_off_over(0, 500)(300), 0);
+}
+
+/// Rules apply in order
+#[test]
+fn in_order() {
+    let rules: Vec<Box<dyn Fn(u64) -> u64>> = vec![Box::new(percent_off(10)), Box::new(amount_off_over(5_000, 500))];
+    assert_eq!(apply_all(6_000, &rules), 4_900);
+    let reversed: Vec<Box<dyn Fn(u64) -> u64>> = vec![Box::new(amount_off_over(5_000, 500)), Box::new(percent_off(10))];
+    assert_eq!(apply_all(6_000, &reversed), 4_950);
+    assert_eq!(apply_all(6_000, &[]), 6_000);
+}
+
+/// Parses rules from text
+#[test]
+fn parses() {
+    let rules: Vec<_> = ["10%", " 500 over 5000 "].iter().filter_map(|t| parse_rule(t)).collect();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(apply_all(6_000, &rules), 4_900);
+}
+
+/// Rejects nonsense
+#[test]
+fn rejects() {
+    for bad in ["", "ten%", "150%", "500 under 5000", "500 over", "-5%"] {
+        assert!(parse_rule(bad).is_none(), "{bad:?} should be rejected");
+    }
+}
+
+@@hint
+Each rule-maker returns `move |price| ...`. `saturating_sub` stops at 0. `apply_all` is `rules.iter().fold(price, |current, rule| rule(current))`.
+
+@@hint
+In `parse_rule`, try `text.strip_suffix('%')` first; otherwise `text.split_once(" over ")`. Wrap the closure with `Box::new(...)`; `.ok()?` turns a failed parse into `None`.
+:::
+
 :::quiz prust-iter-check Quick check
 ? When does `v.iter().map(f).filter(p)` run `f`?
 - [ ] Immediately, for every item
@@ -373,4 +583,16 @@ fn launch() {
 - [ ] Moves the closure to another thread
 - [ ] Makes the closure callable only once
 > It's needed when the closure must outlive the variables' scope, e.g. on another thread.
+
+? You need a `Vec` of validation rules, some written as different closures. What element type?
+- [ ] `impl Fn(&str) -> bool`
+- [x] `Box<dyn Fn(&str) -> bool>`
+- [ ] `fn(&str) -> bool`, always
+> Each closure has its own type, so a collection of different ones needs trait objects. (Plain `fn` pointers work only for closures that capture nothing.)
+
+? You're summing amounts parsed from text, and want to stop at the first bad line with an error. Which adapter fits?
+- [ ] `fold`
+- [x] `try_fold`
+- [ ] `scan`
+> `try_fold` threads an accumulator and stops at the first `Err` or `None`.
 :::

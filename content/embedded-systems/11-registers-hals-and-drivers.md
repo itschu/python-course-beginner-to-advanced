@@ -24,7 +24,7 @@ Embedded Rust is built in layers. Each one wraps the one below in a safer, more 
 
 ## Layer 1: registers and the PAC
 
-At the bottom are the registers from [What is an embedded system?](/learn/embedded-systems/what-is-an-embedded-system) and the volatile writes from [Unsafe Rust and FFI](/learn/professional-rust/unsafe-and-ffi) (Phase 11). Chip vendors publish a machine-readable description of every register (an SVD file), and a tool called `svd2rust` turns it into a **PAC**: one safe-ish Rust method per register and field. Instead of `write_volatile(0xd000_0014 as *mut u32, 1 << 25)` you write:
+At the bottom are the registers from [What is an embedded system?](/learn/embedded-systems/what-is-an-embedded-system) and the volatile writes from [Unsafe Rust and FFI](/learn/professional-rust/unsafe-and-ffi) (Phase 11). Chip vendors publish a machine-readable description of every register (an SVD file), and a tool called `svd2rust` turns it into a **PAC**: one safe-ish Rust method per register and field. Instead of `write_volatile(0xd000_0014 as *mut u32, 1 << 25)` (`0xd000_0014` is `GPIO_OUT_SET` on the RP2040; on the RP2350 the same register is at `0xd000_0018`, which is exactly the kind of mistake a PAC prevents) you write:
 
 ```rust static
 let pac = rp2040_pac::Peripherals::take().unwrap();
@@ -32,6 +32,22 @@ pac.SIO.gpio_out_set().write(|w| unsafe { w.bits(1 << 25) });
 ```
 
 `Peripherals::take()` returns `Some` **only the first time** it's called. There's exactly one set of hardware, so there's exactly one owner of it: Rust's ownership rules, applied to physical peripherals. Two parts of the program can't both configure the same UART by accident.
+
+### `write`, `modify`, and the read-modify-write hazard
+
+svd2rust PACs give each register three methods: `read()`, `write(|w| ...)`, which writes a whole new value (fields you don't set get their reset values), and `modify(|r, w| ...)`, which reads the register, lets you change some fields, and writes it back:
+
+```rust static
+// `ctrl` stands for any register of a svd2rust PAC (names vary from chip to chip).
+// Set bit 3 and keep the others: read, change, write back.
+peripheral.ctrl().modify(|r, w| unsafe { w.bits(r.bits() | (1 << 3)) });
+```
+
+`modify` is three steps, not one. If an interrupt handler modifies the same register between the read and the write, the main loop writes back the old value of the handler's bits and its change is lost: the race from [Timers, interrupts and state machines](/learn/embedded-systems/timers-and-interrupts), on hardware. (On the RP2040, the other core is a second source of the same race.) Three ways out:
+
+- registers with separate **SET**, **CLEAR** and **XOR** addresses, like the SIO's `GPIO_OUT_SET` above, change only the bits you write, in one bus write;
+- the RP2040 and RP2350 give their peripheral registers those aliases (the SIO block, which has its own SET and CLR registers, is the exception): writing to the register's address plus `0x1000` XORs bits, plus `0x2000` sets them, and plus `0x3000` clears them (embassy-rp exposes them as `write_xor`, `write_set` and `write_clear`);
+- otherwise, do the `modify` inside a critical section ([Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma)), or make sure only one context ever touches that register.
 
 ## Layer 2: the HAL and typestate
 
@@ -113,6 +129,11 @@ pub trait DelayNs {
 
 `type Error` is an **associated type**: each HAL chooses its own error type (a bus fault, a NACK, a timeout), and drivers pass it along.
 
+Two more parts of embedded-hal 1.0 matter in real drivers:
+
+- **Transactions.** `I2c::transaction(address, &mut [Operation::Write(&[reg]), Operation::Read(&mut buf)])` runs several operations as one bus transaction, with repeated starts and no stop in between, for devices that need that. `SpiDevice::transaction` does the same for SPI and, crucially, keeps the device's chip-select asserted for the whole sequence.
+- **Async.** The `embedded-hal-async` crate has the same traits with `async fn` methods (`i2c.write_read(addr, &[reg], &mut buf).await`), so a driver can wait for the bus without blocking other tasks. [Async firmware with Embassy](/learn/embedded-systems/async-firmware-with-embassy) uses them.
+
 ## Writing a portable driver
 
 Here's a complete driver for an LED that can be on, off, or blink a pattern, written against our own copy of the `OutputPin` trait (so it runs here). On a real board you'd `use embedded_hal::digital::OutputPin` instead; nothing else changes:
@@ -170,7 +191,85 @@ fn main() {
 }
 ```
 
-This is the workflow professional embedded Rust teams use: drivers and application logic are generic over traits, **unit tested on a laptop with mocks** (the [`embedded-hal-mock`](https://docs.rs/embedded-hal-mock) crate provides ready-made ones), and only the thin hardware setup needs a board. Thousands of drivers on crates.io work this way: search for your sensor's name before writing your own.
+This is the workflow professional embedded Rust teams use: drivers and application logic are generic over traits, **unit tested on a laptop with mocks** (the [`embedded-hal-mock`](https://docs.rs/embedded-hal-mock) crate provides ready-made ones), and only the thin hardware setup needs a board. Hundreds of drivers on crates.io work this way: search for your sensor's name before writing your own.
+
+## Sharing one bus between drivers
+
+A driver takes ownership of "an I2C bus", but a board usually has several devices on the same two wires. You can't give the same bus to two owners. The answer is the **embedded-hal-bus** crate (version 0.3): it wraps the real bus in a `RefCell` or a mutex, and hands each driver a small **device handle** that implements the I2C trait by borrowing the shared bus for the length of one transfer. Here's the idea with the simplified trait, runnable here:
+
+```rust
+use std::cell::RefCell;
+
+/// Our simplified embedded-hal I2C trait, as above.
+trait I2c {
+    type Error;
+    fn write_read(&mut self, address: u8, bytes: &[u8], buffer: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+/// The one physical bus (a mock that logs each transfer).
+struct Bus {
+    log: Vec<String>,
+}
+
+impl I2c for Bus {
+    type Error = core::convert::Infallible;
+    fn write_read(&mut self, address: u8, bytes: &[u8], buffer: &mut [u8]) -> Result<(), Self::Error> {
+        self.log.push(format!("{address:#04x}: register {:#04x}, {} bytes", bytes[0], buffer.len()));
+        buffer.fill(0);
+        Ok(())
+    }
+}
+
+/// A handle to a shared bus that borrows it for one transfer at a time,
+/// like embedded-hal-bus's RefCellDevice. It implements I2c itself.
+struct SharedI2c<'a, B> {
+    bus: &'a RefCell<B>,
+}
+
+impl<B: I2c> I2c for SharedI2c<'_, B> {
+    type Error = B::Error;
+    fn write_read(&mut self, address: u8, bytes: &[u8], buffer: &mut [u8]) -> Result<(), Self::Error> {
+        self.bus.borrow_mut().write_read(address, bytes, buffer)
+    }
+}
+
+/// Two drivers that each want to own "an I2C bus".
+struct Tmp102<I> {
+    i2c: I,
+}
+impl<I: I2c> Tmp102<I> {
+    fn read_raw(&mut self) -> Result<[u8; 2], I::Error> {
+        let mut buf = [0; 2];
+        self.i2c.write_read(0x48, &[0x00], &mut buf)?;
+        Ok(buf)
+    }
+}
+
+struct Mpu6050<I> {
+    i2c: I,
+}
+impl<I: I2c> Mpu6050<I> {
+    fn read_accel(&mut self) -> Result<[u8; 6], I::Error> {
+        let mut buf = [0; 6];
+        self.i2c.write_read(0x68, &[0x3B], &mut buf)?;
+        Ok(buf)
+    }
+}
+
+fn main() {
+    let bus = RefCell::new(Bus { log: Vec::new() });
+    let mut thermometer = Tmp102 { i2c: SharedI2c { bus: &bus } };
+    let mut accelerometer = Mpu6050 { i2c: SharedI2c { bus: &bus } };
+    thermometer.read_raw().unwrap();
+    accelerometer.read_accel().unwrap();
+    thermometer.read_raw().unwrap();
+    for line in &bus.borrow().log {
+        println!("{line}");
+    }
+}
+```
+
+The real thing looks almost the same: `let bus = RefCell::new(i2c);` then `Tmp102::new(RefCellDevice::new(&bus))` for each driver. Choose the wrapper by who shares the bus: `RefCellDevice` when all the drivers are in one context (the main loop), `CriticalSectionDevice` (or `MutexDevice`) when an interrupt handler or another task also uses it. For SPI, the device handles also own each device's chip-select pin.
 
 ## Practice
 
@@ -179,7 +278,7 @@ Write a `Tmp102<I: I2c>` driver using the simplified `I2c` trait in the starter:
 
 - `Tmp102::new(i2c: I, address: u8) -> Self`
 - `read_celsius(&mut self) -> Result<f32, I::Error>`: use `write_read` to write the register number `0x00` and read 2 bytes, then convert the 12-bit two's complement value (0.0625 °C per step).
-- `release(self) -> I`: give the bus back (so it can be shared with other drivers)
+- `release(self) -> I`: give the bus back, for instance when the sensor is removed at run time, or so a test can inspect the mock (to share a bus between several drivers at once, give each one an embedded-hal-bus handle instead, as above)
 
 The tests use a mock I2C bus.
 
@@ -413,3 +512,7 @@ After it passes, try adding `Accelerometer::<Asleep>::new(1).read_g();` to the b
 - [ ] In the debugger only
 > embedded-hal-mock provides ready-made mocks for pins, I2C, SPI and delays.
 :::
+
+## What's next
+
+Most vendor code, datasheets and existing firmware you'll meet is in C. [Reading C firmware](/learn/embedded-systems/reading-c-firmware) teaches you to read it accurately and carry its behaviour across to Rust.

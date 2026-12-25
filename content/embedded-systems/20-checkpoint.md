@@ -1,7 +1,7 @@
 ---
 title: "Checkpoint: Embedded Systems"
-summary: Electronics, MicroPython, protocols and embedded Rust, tested together.
-minutes: 75
+summary: Electronics, MicroPython, buses, control, embedded Rust, concurrency, updates and connectivity, tested together.
+minutes: 100
 kind: checkpoint
 language: rust
 ---
@@ -47,8 +47,58 @@ The quiz covers the whole phase; the exercises are firmware logic in Rust, writt
 > Most everyday Rust works without std.
 :::
 
-:::exercise emb-cp-ring-buffer A lock-free-style ring buffer
-Interrupt handlers often push bytes into a ring buffer that the main loop drains. Write `RingBuffer<const N: usize>` holding `u8`s in a `[u8; N]` with no heap:
+:::quiz emb-cp-advanced Buses, control, concurrency and the field
+? A sensor board's I2C lines both read 3.3 V on a multimeter with nothing happening, but `scan()` finds no devices. What's the most useful next step?
+- [ ] Replace the sensor
+- [x] Capture a scan with a logic analyser and see whether the address is sent and whether anything acknowledges it
+- [ ] Add stronger pull-up resistors
+> The meter has shown power and pull-ups are fine. Now you need to see the conversation: the wrong address, swapped wires or a dead device each look different on a decoder.
+
+? Two CAN nodes start a frame at the same moment, with identifiers 0x120 and 0x0F0. What happens?
+- [ ] Both frames collide and both nodes retry later
+- [x] 0x0F0 wins arbitration without delay, because its first differing bit is dominant (0); the other node stops sending and becomes a receiver
+- [ ] 0x120 wins, because it's the larger number
+> On CAN the lower identifier is the higher priority, and arbitration loses no time.
+
+? An incubator's heater runs at 100% for twenty minutes while warming up, then the chamber overshoots its setpoint by 3 °C. What do you suspect in the PID controller?
+- [ ] The derivative gain is too high
+- [x] Integral windup: the integral kept growing while the output was saturated; add anti-windup
+- [ ] The sample time is too short
+> A saturated output with a still-growing integral is the classic cause of overshoot after a long warm-up.
+
+? Vendor C code says `uint8_t a = 200, b = 100; if (a + b > 255) { ... }`. Does the branch run?
+- [x] Yes: both are promoted to `int` before the addition, so the sum is 300
+- [ ] No: the sum wraps to 44 in 8 bits
+- [ ] It's undefined behaviour
+> Integer promotion: arithmetic on small types happens in `int`. Only storing the result back into a `uint8_t` would wrap it.
+
+? An RP2040 interrupt handler and the main loop both update a shared counter, and `fetch_add` doesn't compile. Which fix is sound?
+- [ ] Declare the counter `volatile`
+- [ ] Use `AtomicU32::load` and `store` from both sides
+- [x] A critical section around each update, or restructure so only one side ever writes
+> The Cortex-M0+ has atomic loads and stores but no compare-and-swap, so a read-modify-write from two sides needs a critical section or a single-writer design.
+
+? A high-priority task misses deadlines only when a long medium-priority job runs, although it never shares anything with that job. It does share a lock with a low-priority task. What fixes it?
+- [x] A mutex with priority inheritance (or a priority ceiling) for that lock
+- [ ] Raising the medium task's priority
+- [ ] A binary semaphore instead of the mutex
+> That's priority inversion, the Mars Pathfinder bug: the low task holding the lock can't run while the medium job does.
+
+? A fleet update must survive power cuts and broken releases. Which design does?
+- [ ] Download over the running image, then check a CRC
+- [x] Download into the second slot, verify its signature, boot it on trial, and roll back unless the new image confirms itself after a self-test
+- [ ] Download into the second slot and switch to it permanently once its CRC matches
+> Never touch the running image; verify authenticity, not just integrity; and keep a way back until the new image proves itself.
+
+? Your dashboard can't tell a sensor that has died from one with nothing new to report. What MQTT feature fixes that?
+- [ ] QoS 2
+- [x] A retained last will of "offline" on the device's status topic, with a retained "online" published after each connection, and a keep-alive
+- [ ] A shorter topic name
+> The broker publishes the will when the connection dies, so the status topic always tells the truth.
+:::
+
+:::exercise emb-cp-ring-buffer A ring buffer for the main loop
+The main loop often keeps its own queue of work: commands to process, log lines to send. Write `RingBuffer<const N: usize>` holding `u8`s in a `[u8; N]` with no heap:
 
 - `new() -> Self`
 - `push(&mut self, byte: u8) -> bool`: false (and nothing stored) if full
@@ -56,6 +106,8 @@ Interrupt handlers often push bytes into a ring buffer that the main loop drains
 - `len(&self) -> usize`, `is_empty(&self) -> bool`
 
 Use a `head` index, a `tail` index and a `len` counter, wrapping with `% N`.
+
+This design is for **one** context. Both `push` and `pop` change the shared `len`, and both take `&mut self`, so an interrupt handler and the main loop can't share it safely without a critical section around every call. For that, use the single-producer, single-consumer design from [Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma), in which each side writes only its own index.
 
 @@starter
 struct RingBuffer<const N: usize> {
@@ -308,8 +360,134 @@ A slice pattern checks the length and names every byte at once: `let &[start, id
 `i16::from_be_bytes([t_hi, t_lo]) as f32 / 100.0` gives the temperature; `battery as u16 * 20` gives millivolts without overflowing a `u8`.
 :::
 
+:::exercise emb-cp-rollout Should the rollout continue?
+A firmware update is going out to 10% of a fleet. Each device sends health reports: its ID, its firmware version, the hours it has been up since its last report, and how many watchdog resets happened in that time. Write:
+
+- `resets_per_device_day(reports, version) -> Option<f64>`: for the reports from that version, total watchdog resets divided by total uptime in **days**; `None` if those reports cover no uptime at all.
+- `decide(reports, old, new, min_devices) -> Decision`: `Wait` if fewer than `min_devices` **different** devices have reported the new version (or it has no uptime yet); otherwise `Halt` if the new version's rate is more than `max(2 × old rate, 0.1)` (treat a missing old rate as 0); otherwise `Continue`.
+
+@@starter
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Continue,
+    Halt,
+    Wait,
+}
+
+struct Report {
+    device: u32,
+    version: u32,
+    uptime_hours: u32,
+    watchdog_resets: u32,
+}
+
+fn resets_per_device_day(reports: &[Report], version: u32) -> Option<f64> {
+    todo!()
+}
+
+fn decide(reports: &[Report], old: u32, new: u32, min_devices: usize) -> Decision {
+    todo!()
+}
+
+@@solution
+use std::collections::HashSet;
+
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Continue,
+    Halt,
+    Wait,
+}
+
+struct Report {
+    device: u32,
+    version: u32,
+    uptime_hours: u32,
+    watchdog_resets: u32,
+}
+
+fn resets_per_device_day(reports: &[Report], version: u32) -> Option<f64> {
+    let (resets, hours) = reports
+        .iter()
+        .filter(|r| r.version == version)
+        .fold((0u64, 0u64), |(n, h), r| (n + r.watchdog_resets as u64, h + r.uptime_hours as u64));
+    (hours > 0).then(|| resets as f64 / (hours as f64 / 24.0))
+}
+
+fn decide(reports: &[Report], old: u32, new: u32, min_devices: usize) -> Decision {
+    let devices: HashSet<u32> = reports.iter().filter(|r| r.version == new).map(|r| r.device).collect();
+    let Some(new_rate) = resets_per_device_day(reports, new) else {
+        return Decision::Wait;
+    };
+    if devices.len() < min_devices {
+        return Decision::Wait;
+    }
+    let old_rate = resets_per_device_day(reports, old).unwrap_or(0.0);
+    if new_rate > (2.0 * old_rate).max(0.1) {
+        Decision::Halt
+    } else {
+        Decision::Continue
+    }
+}
+
+@@tests
+fn r(device: u32, version: u32, uptime_hours: u32, watchdog_resets: u32) -> Report {
+    Report { device, version, uptime_hours, watchdog_resets }
+}
+
+/// Resets per device-day over all of a version's reports
+#[test]
+fn rates() {
+    let reports = [r(1, 7, 24, 1), r(2, 7, 48, 0), r(3, 8, 12, 2)];
+    assert_eq!(resets_per_device_day(&reports, 7), Some(1.0 / 3.0));
+    assert_eq!(resets_per_device_day(&reports, 8), Some(4.0));
+    assert_eq!(resets_per_device_day(&reports, 9), None);
+    assert_eq!(resets_per_device_day(&[r(1, 7, 0, 3)], 7), None);
+}
+
+/// Too few distinct devices on the new version: wait, however bad it looks
+#[test]
+fn waits() {
+    let reports = [r(1, 8, 24, 9), r(1, 8, 24, 9), r(2, 7, 240, 1)];
+    assert_eq!(decide(&reports, 7, 8, 2), Decision::Wait, "device 1 reported twice: one device");
+    assert_eq!(decide(&[r(1, 7, 24, 0)], 7, 8, 1), Decision::Wait, "no reports from the new version");
+}
+
+/// Halts when the new version resets much more often
+#[test]
+fn halts() {
+    let mut reports: Vec<Report> = (0..50).map(|d| r(d, 7, 240, 1)).collect(); // 0.1 per device-day
+    reports.extend((100..120).map(|d| r(d, 8, 24, 1))); // 1.0 per device-day
+    assert_eq!(decide(&reports, 7, 8, 20), Decision::Halt);
+}
+
+/// Continues when the new version is no worse, or only slightly worse
+#[test]
+fn continues() {
+    let mut reports: Vec<Report> = (0..50).map(|d| r(d, 7, 240, 1)).collect();
+    reports.extend((100..120).map(|d| r(d, 8, 240, if d % 2 == 0 { 2 } else { 1 })));
+    assert_eq!(decide(&reports, 7, 8, 20), Decision::Continue, "0.15 per day against 0.1: under twice");
+}
+
+/// A tiny rate isn't a reason to halt, even if the old version had none
+#[test]
+fn floor() {
+    let mut reports: Vec<Report> = (0..30).map(|d| r(d, 7, 240, 0)).collect();
+    reports.extend((100..130).map(|d| r(d, 8, 240, if d == 100 { 1 } else { 0 })));
+    assert_eq!(decide(&reports, 7, 8, 20), Decision::Continue);
+    reports.push(r(200, 8, 24, 30));
+    assert_eq!(decide(&reports, 7, 8, 20), Decision::Halt);
+}
+
+@@hint
+Sum resets and hours over the reports for that version (in `u64`, so a large fleet can't overflow), and return `None` when the hours are 0. A rate per device-day is resets divided by hours / 24.
+
+@@hint
+Count distinct devices with a `HashSet` of IDs. Check the conditions in order: no new-version uptime or too few devices, then the halt threshold.
+:::
+
 ## Phase 13 complete
 
-You can now read a datasheet, wire and program sensors and actuators, use I2C, SPI and UART, write responsive firmware with interrupts, timers and state machines in MicroPython, and write portable, testable, panic-free embedded Rust with HALs, embedded-hal and Embassy.
+You can now read a datasheet; wire and program sensors and actuators; read sensors over I2C and UART and know how SPI differs; find hardware faults with a meter, a logic analyser and a scope; work with CAN, RS-485 and Modbus; drive motors and tune PID loops; write responsive firmware with interrupts, timers and state machines in MicroPython; read vendor C; and write portable, testable, panic-free embedded Rust with HALs, embedded-hal and Embassy. You can share data safely with interrupts and DMA, reason about priorities and deadlines, update a fleet without bricking it, and connect devices over MQTT and Bluetooth.
 
 Phase 14 brings the course together: you'll train a model in Python and run it on a microcontroller.

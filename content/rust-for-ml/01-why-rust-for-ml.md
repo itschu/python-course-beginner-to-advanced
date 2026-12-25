@@ -30,7 +30,7 @@ print(f"python loop: {total:.2f} in {(t1 - t0) * 1000:.0f} ms")
 print(f"numpy:       {fast:.2f} in {(t2 - t1) * 1000:.1f} ms")
 ```
 
-(It's even slower in the browser, which runs Python on WebAssembly.) The same plain loop in Rust is as fast as the NumPy call, because Rust compiles to machine code:
+(It's even slower in the browser, which runs Python on WebAssembly.) The same plain loop in Rust compiles to machine code, so it runs at the speed of C:
 
 ```rust
 use std::time::Instant;
@@ -56,6 +56,10 @@ fn main() {
 }
 ```
 
+How do they compare? On the laptop this course was checked on (an Apple M1 Pro), for one million values: the Python loop took 124 ms (in CPython, not the browser), the Rust loop above took 1.1 ms in a **release** build (4.1 ms in a debug build like the Playground's), and `np.dot` took 0.19 ms. So the plain Rust loop is far faster than Python, but NumPy still wins this particular job, because `np.dot` calls a tuned library that uses the CPU's SIMD instructions. Rust can match it: rewriting the loop with eight independent sums over `chunks_exact(8)` let the compiler vectorise it, and it ran in 0.15 ms. [Performance and profiling](/learn/professional-rust/performance-and-profiling) explains why the plain float loop doesn't vectorise on its own.
+
+The lesson isn't "Rust beats NumPy". It's that in Rust *your own* loops are fast, so you're no longer limited to the operations a library happens to offer.
+
 This matters whenever the work doesn't fit neatly into big array operations: tokenising text, parsing data, custom feature engineering, tree traversal, simulations, game logic, or serving many small predictions with low latency.
 
 ## Where Rust is used in ML today
@@ -68,7 +72,7 @@ This matters whenever the work doesn't fit neatly into big array operations: tok
 | Python tooling | **uv**, **ruff** | Package management and linting 10 to 100× faster |
 | Model inference | **Candle**, **Burn**, **ort**, **tract** | Small binaries, no Python, predictable latency |
 | Vector databases | **Qdrant**, LanceDB | Fast similarity search for retrieval (RAG) |
-| LLM serving | Hugging Face **text-embeddings-inference**, routers in TGI | Throughput and safety in long-running servers |
+| Embedding and model serving | Hugging Face **text-embeddings-inference** | Throughput and safety in long-running servers |
 | Edge and embedded ML | **Burn** (no_std), **microflow** | Runs on microcontrollers with no OS (Phase 14) |
 
 Notice the pattern: **train in Python, run in Rust**. Research, exploration and training stay in Python with PyTorch or scikit-learn. Rust takes over for data processing at scale, Python extensions, inference services, and devices where Python can't go.

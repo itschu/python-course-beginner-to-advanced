@@ -1,7 +1,7 @@
 ---
 title: Vec, HashMap and HashSet
-summary: Rust's equivalents of list, dict and set, how to loop over them without moving them, and the entry API.
-minutes: 50
+summary: Rust's equivalents of list, dict and set, how to loop over them without moving them, the entry API, queues, sorted maps and priority queues.
+minutes: 60
 kind: lesson
 language: rust
 ---
@@ -14,7 +14,10 @@ language: rust
 | `tuple` | `(A, B, C)` | Fixed size, mixed types |
 | fixed-size list | `[T; N]` (array) | Size known at compile time, lives on the stack |
 | `collections.deque` | `VecDeque<T>` | Fast push and pop at both ends |
-| `collections.OrderedDict` / sorted dict | `BTreeMap<K, V>` | Keys kept in sorted order |
+| a dict kept sorted by key (`sortedcontainers.SortedDict`) | `BTreeMap<K, V>` | Keys kept in **sorted** order |
+| `heapq` | `BinaryHeap<T>` | Always pops the largest item first |
+
+Python's `dict` (and `OrderedDict`) keep **insertion** order. None of Rust's standard maps does: `HashMap` has no order and `BTreeMap` is sorted. If you need insertion order, the `indexmap` crate provides `IndexMap`.
 
 ## Vec
 
@@ -100,25 +103,25 @@ fn main() {
 use std::collections::HashMap;
 
 fn main() {
-    let mut elo: HashMap<String, f64> = HashMap::new();
-    elo.insert("Arsenal".to_string(), 1850.0);
-    elo.insert("Chelsea".to_string(), 1790.0);
+    let mut stock: HashMap<String, u32> = HashMap::new();
+    stock.insert("SKU-1001".to_string(), 40);
+    stock.insert("SKU-2002".to_string(), 7);
 
     // get returns an Option: the key might not exist
-    match elo.get("Arsenal") {
-        Some(rating) => println!("Arsenal: {rating}"),
-        None => println!("unknown team"),
+    match stock.get("SKU-1001") {
+        Some(count) => println!("SKU-1001: {count} in stock"),
+        None => println!("unknown product"),
     }
-    println!("Spurs: {}", elo.get("Spurs").copied().unwrap_or(1500.0));
+    println!("SKU-9999: {}", stock.get("SKU-9999").copied().unwrap_or(0));
 
     // change a value in place
-    if let Some(rating) = elo.get_mut("Chelsea") {
-        *rating += 12.5;
+    if let Some(count) = stock.get_mut("SKU-2002") {
+        *count += 12;
     }
 
-    println!("has Arsenal? {}", elo.contains_key("Arsenal"));
-    for (team, rating) in &elo {
-        println!("{team}: {rating}");
+    println!("has SKU-1001? {}", stock.contains_key("SKU-1001"));
+    for (sku, count) in &stock {
+        println!("{sku}: {count}");
     }
 }
 ```
@@ -133,24 +136,24 @@ Counting things, the job of Python's `Counter` or `dict.get(k, 0) + 1`, uses `en
 use std::collections::HashMap;
 
 fn main() {
-    let results = ["H", "D", "H", "A", "H", "D"];
-    let mut counts: HashMap<&str, u32> = HashMap::new();
-    for r in results {
-        *counts.entry(r).or_insert(0) += 1;
+    let statuses = [200, 404, 200, 500, 200, 404];
+    let mut counts: HashMap<u16, u32> = HashMap::new();
+    for code in statuses {
+        *counts.entry(code).or_insert(0) += 1;
     }
-    let mut keys: Vec<_> = counts.keys().collect();
-    keys.sort();
-    for k in keys {
-        println!("{k}: {}", counts[k]);
+    let mut codes: Vec<_> = counts.keys().collect();
+    codes.sort();
+    for code in codes {
+        println!("{code}: {}", counts[code]);
     }
 
     // grouping, like defaultdict(list)
-    let matches = [("Arsenal", 2), ("Chelsea", 1), ("Arsenal", 3)];
-    let mut goals: HashMap<&str, Vec<u32>> = HashMap::new();
-    for (team, g) in matches {
-        goals.entry(team).or_default().push(g);
+    let orders = [("alice", 1_299), ("bob", 450), ("alice", 3_000)];
+    let mut by_customer: HashMap<&str, Vec<u32>> = HashMap::new();
+    for (customer, pence) in orders {
+        by_customer.entry(customer).or_default().push(pence);
     }
-    println!("{:?}", goals["Arsenal"]);
+    println!("{:?}", by_customer["alice"]);
 }
 ```
 
@@ -162,83 +165,137 @@ fn main() {
 use std::collections::HashSet;
 
 fn main() {
-    let league_a: HashSet<&str> = ["Arsenal", "Chelsea", "Spurs"].into_iter().collect();
-    let league_b: HashSet<&str> = ["Chelsea", "Leeds"].into_iter().collect();
+    let june: HashSet<&str> = ["alice", "bob", "chen"].into_iter().collect();
+    let july: HashSet<&str> = ["bob", "dara"].into_iter().collect();
 
-    let mut both: Vec<_> = league_a.intersection(&league_b).collect();
-    both.sort();
-    let mut all: Vec<_> = league_a.union(&league_b).collect();
+    let mut returning: Vec<_> = june.intersection(&july).collect();
+    returning.sort();
+    let mut all: Vec<_> = june.union(&july).collect();
     all.sort();
-    println!("in both: {both:?}");
-    println!("all: {all:?}");
-    println!("Leeds in A? {}", league_a.contains("Leeds"));
+    let mut lapsed: Vec<_> = june.difference(&july).collect();
+    lapsed.sort();
+    println!("bought in both months: {returning:?}");
+    println!("all customers: {all:?}");
+    println!("bought in June only: {lapsed:?}");
+    println!("dara in June? {}", june.contains("dara"));
 }
 ```
 
+## The rest of the toolbox
+
+A handful of other collections and `Vec` methods cover most remaining jobs:
+
+```rust
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+
+fn main() {
+    // VecDeque: a queue. push_back to join, pop_front to be served.
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    queue.push_back("ticket 1");
+    queue.push_back("ticket 2");
+    queue.push_front("urgent ticket");
+    println!("{:?} then {:?}", queue.pop_front(), queue.pop_front());
+
+    // BTreeMap: sorted keys, and range queries over them.
+    let mut readings: BTreeMap<u32, f64> = BTreeMap::new();   // seconds -> temperature
+    for (t, temp) in [(0, 20.5), (60, 21.0), (120, 21.4), (180, 22.1)] {
+        readings.insert(t, temp);
+    }
+    let first_two_minutes: Vec<_> = readings.range(0..120).collect();
+    println!("{first_two_minutes:?}");
+
+    // BinaryHeap: always gives you the largest item next (a priority queue).
+    let mut jobs = BinaryHeap::new();
+    jobs.push((2, "send newsletter"));
+    jobs.push((9, "restore database"));
+    jobs.push((5, "rotate logs"));
+    println!("{:?}", jobs.pop());
+
+    // Vec methods that change a list in place
+    let mut ids = vec![7, 3, 3, 9, 1, 9, 9];
+    ids.sort();
+    ids.dedup();                         // remove consecutive duplicates
+    ids.retain(|&id| id != 7);           // keep only what passes the test
+    println!("{ids:?}");
+    for batch in ids.chunks(2) {         // fixed-size pieces (the last may be shorter)
+        println!("batch {batch:?}");
+    }
+    let mut big: Vec<u64> = Vec::with_capacity(1_000);   // reserve space up front
+    big.push(1);
+    println!("len {}, capacity at least {}", big.len(), big.capacity() >= 1_000);
+}
+```
+
+`with_capacity` matters when you know roughly how many items are coming: a `Vec` that grows one push at a time has to move its contents to a bigger block several times on the way.
+
 ## Practice
 
-:::exercise rust-hashmap-points League points
-Each match is a tuple `(home, away, home_goals, away_goals)`. Write `points_table(matches: &[(&str, &str, u32, u32)]) -> HashMap<String, u32>` that returns each team's points: 3 for a win, 1 for a draw, 0 for a loss. Every team that played must appear, even with 0 points.
+:::exercise rust-hashmap-requests Requests per IP address
+A web server's access log has been parsed into `(ip, status)` pairs. Write `requests_per_ip(log: &[(&str, u16)]) -> HashMap<String, (u32, u32)>` that returns, for each IP address, the total number of requests and how many of them were errors (status 400 or above). Every IP that appears must be in the map, even with 0 errors.
 
 `HashMap` is already imported for you.
 
 @@starter
 use std::collections::HashMap;
 
-fn points_table(matches: &[(&str, &str, u32, u32)]) -> HashMap<String, u32> {
+fn requests_per_ip(log: &[(&str, u16)]) -> HashMap<String, (u32, u32)> {
     todo!()
 }
 
 @@solution
 use std::collections::HashMap;
 
-fn points_table(matches: &[(&str, &str, u32, u32)]) -> HashMap<String, u32> {
-    let mut table: HashMap<String, u32> = HashMap::new();
-    for &(home, away, hg, ag) in matches {
-        let (home_pts, away_pts) = if hg > ag {
-            (3, 0)
-        } else if hg == ag {
-            (1, 1)
-        } else {
-            (0, 3)
-        };
-        *table.entry(home.to_string()).or_insert(0) += home_pts;
-        *table.entry(away.to_string()).or_insert(0) += away_pts;
+fn requests_per_ip(log: &[(&str, u16)]) -> HashMap<String, (u32, u32)> {
+    let mut table: HashMap<String, (u32, u32)> = HashMap::new();
+    for &(ip, status) in log {
+        let entry = table.entry(ip.to_string()).or_insert((0, 0));
+        entry.0 += 1;
+        if status >= 400 {
+            entry.1 += 1;
+        }
     }
     table
 }
 
 @@tests
-/// Points for wins, draws and losses
+/// Counts requests and errors per IP
 #[test]
-fn table() {
-    let matches = [
-        ("Arsenal", "Chelsea", 2, 0),
-        ("Chelsea", "Spurs", 1, 1),
-        ("Spurs", "Arsenal", 3, 1),
+fn counts() {
+    let log = [
+        ("10.0.0.1", 200),
+        ("10.0.0.2", 404),
+        ("10.0.0.1", 500),
+        ("10.0.0.1", 200),
+        ("10.0.0.2", 401),
     ];
-    let t = points_table(&matches);
-    assert_eq!(t["Arsenal"], 3);
-    assert_eq!(t["Chelsea"], 1);
-    assert_eq!(t["Spurs"], 4);
+    let t = requests_per_ip(&log);
+    assert_eq!(t["10.0.0.1"], (3, 1));
+    assert_eq!(t["10.0.0.2"], (2, 2));
 }
 
-/// Teams with no points still appear
+/// An IP with no errors still appears
 #[test]
-fn zero_points() {
-    let t = points_table(&[("A", "B", 1, 0)]);
-    assert_eq!(t.get("B"), Some(&0));
-    assert_eq!(t.len(), 2);
+fn no_errors() {
+    let t = requests_per_ip(&[("192.168.1.5", 200), ("192.168.1.5", 304)]);
+    assert_eq!(t.get("192.168.1.5"), Some(&(2, 0)));
+    assert_eq!(t.len(), 1);
 }
 
-/// No matches, empty table
+/// 399 isn't an error but 400 is
+#[test]
+fn boundary() {
+    let t = requests_per_ip(&[("a", 399), ("a", 400)]);
+    assert_eq!(t["a"], (2, 1));
+}
+
+/// An empty log gives an empty map
 #[test]
 fn empty() {
-    assert!(points_table(&[]).is_empty());
+    assert!(requests_per_ip(&[]).is_empty());
 }
 
 @@hint
-Work out `(home_pts, away_pts)` with an `if` expression, then add each with `*table.entry(name.to_string()).or_insert(0) += pts;`.
+`let entry = table.entry(ip.to_string()).or_insert((0, 0));` gives you a `&mut (u32, u32)`. Change its parts with `entry.0 += 1;`.
 :::
 
 :::exercise rust-word-frequency Most common word
@@ -278,13 +335,13 @@ fn most_common(text: &str) -> Option<(String, usize)> {
 /// Finds the most common word, ignoring case
 #[test]
 fn basic() {
-    assert_eq!(most_common("Goal goal GOAL save"), Some(("goal".to_string(), 3)));
+    assert_eq!(most_common("Timeout timeout TIMEOUT refused"), Some(("timeout".to_string(), 3)));
 }
 
 /// Ties go to the alphabetically first word
 #[test]
 fn tie() {
-    assert_eq!(most_common("pass shot shot pass"), Some(("pass".to_string(), 2)));
+    assert_eq!(most_common("retry fail fail retry"), Some(("fail".to_string(), 2)));
 }
 
 /// No words gives None
@@ -300,53 +357,64 @@ First count with `*counts.entry(word.to_lowercase()).or_insert(0) += 1;`.
 Then loop over the counts keeping the best `Option<(String, usize)>`. A word is better if its count is higher, or equal with a smaller word (`word < best_word` compares strings alphabetically).
 :::
 
-:::exercise rust-unique-teams Teams in both seasons
-Write `in_both(season_a: &[&str], season_b: &[&str]) -> Vec<String>` returning the teams that appear in both lists, sorted alphabetically and without duplicates.
+:::exercise rust-duplicate-invoices Duplicate invoices
+An accounts team pays suppliers from a list of invoice numbers. Paying the same invoice twice is an expensive mistake, so before a payment run they want the duplicates. Write `duplicates(invoices: &[&str]) -> Vec<String>` that returns every invoice number that appears **more than once**, each listed once, sorted alphabetically. Invoice numbers are compared exactly as written.
 
 @@starter
 use std::collections::HashSet;
 
-fn in_both(season_a: &[&str], season_b: &[&str]) -> Vec<String> {
+fn duplicates(invoices: &[&str]) -> Vec<String> {
     todo!()
 }
 
 @@solution
 use std::collections::HashSet;
 
-fn in_both(season_a: &[&str], season_b: &[&str]) -> Vec<String> {
-    let a: HashSet<&str> = season_a.iter().copied().collect();
-    let b: HashSet<&str> = season_b.iter().copied().collect();
-    let mut both: Vec<String> = a.intersection(&b).map(|t| t.to_string()).collect();
-    both.sort();
-    both
+fn duplicates(invoices: &[&str]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut repeated: HashSet<&str> = HashSet::new();
+    for &invoice in invoices {
+        if !seen.insert(invoice) {
+            repeated.insert(invoice);
+        }
+    }
+    let mut out: Vec<String> = repeated.iter().map(|i| i.to_string()).collect();
+    out.sort();
+    out
 }
 
 @@tests
-/// Finds the common teams, sorted
+/// Finds the repeated invoices, sorted
 #[test]
-fn common() {
-    let a = ["Spurs", "Arsenal", "Leeds"];
-    let b = ["Arsenal", "Burnley", "Spurs"];
-    assert_eq!(in_both(&a, &b), vec!["Arsenal".to_string(), "Spurs".to_string()]);
+fn finds() {
+    let invoices = ["INV-104", "INV-101", "INV-104", "INV-102", "INV-101"];
+    assert_eq!(duplicates(&invoices), vec!["INV-101".to_string(), "INV-104".to_string()]);
 }
 
-/// Duplicates appear once
+/// An invoice that appears three times is listed once
 #[test]
-fn duplicates() {
-    assert_eq!(in_both(&["A", "A"], &["A"]), vec!["A".to_string()]);
+fn three_times() {
+    assert_eq!(duplicates(&["A", "A", "A"]), vec!["A".to_string()]);
 }
 
-/// Nothing in common
+/// No duplicates, empty result
 #[test]
 fn none() {
-    assert!(in_both(&["A"], &["B"]).is_empty());
+    assert!(duplicates(&["A", "B", "C"]).is_empty());
+    assert!(duplicates(&[]).is_empty());
+}
+
+/// Comparison is exact: different case is a different invoice
+#[test]
+fn exact() {
+    assert!(duplicates(&["inv-1", "INV-1"]).is_empty());
 }
 
 @@hint
-Build two `HashSet<&str>` with `season_a.iter().copied().collect()`, then use `a.intersection(&b)`.
+`HashSet::insert` returns `false` if the value was already there. Keep one set of everything seen, and another of the repeats.
 
 @@hint
-`.map(|t| t.to_string()).collect()` turns the intersection into a `Vec<String>`; then `.sort()` it.
+`.map(|i| i.to_string()).collect()` turns the repeats into a `Vec<String>`; then `.sort()` it.
 :::
 
 :::quiz rust-collections-check Quick check

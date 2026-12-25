@@ -536,8 +536,8 @@ Put your Phase 1 Python toolkit next to this one and notice:
 - **Where validation happens.** Python checked odds in several functions. Rust checks once in `Odds::new`, and the type carries the guarantee.
 - **Errors are values.** `Market::parse` tells callers exactly what went wrong (`NotANumber("evens")`, `WrongCount(2)`), and the compiler makes them handle it.
 - **Enums instead of strings.** A typo like `"hmoe"` was a silent bug in Python; `Selection::Hmoe` doesn't compile.
-- **Speed.** For a few bets, both are instant. Run a million simulated seasons (Phase 6) and the Rust version will be roughly 50 to 100 times faster in a release build.
+- **Speed.** For a few bets, both are instant. For heavy work, like simulating a million seasons as in Phase 6, a release build of tight numeric Rust code is usually many times faster than the same loops in plain Python. How many times depends on the code, so measure it: time both versions on the same input (Python's `time.perf_counter`, Rust's `std::time::Instant`) before you quote a number.
 
 :::tip Take it further on your own machine
-Once you install Rust in Phase 11, make this a real Cargo project with `cargo new betting_tools`, move each part into its own module, and add a `main` that reads markets from a file. It's a good first Rust repository for your GitHub profile.
+Once you install Rust in Phase 11, make this a real Cargo project with `cargo new betting_tools`, move each part into its own module, and add a `main` that reads markets from a file, using the `impl BufRead` design and exit codes from [Files, input and the command line](/learn/rust-foundations/files-input-and-the-command-line). It's a good first Rust repository for your GitHub profile.
 :::

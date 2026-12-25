@@ -1,7 +1,7 @@
 ---
 title: Enums and pattern matching
-summary: Model choices with enums, handle every case with match, and replace None with Option.
-minutes: 55
+summary: Model choices with enums, handle every case with match, use slice patterns and Option's methods, and replace None with Option.
+minutes: 65
 kind: lesson
 language: rust
 ---
@@ -12,17 +12,17 @@ An **enum** is a type that is exactly one of several **variants**:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Outcome {
-    HomeWin,
-    Draw,
-    AwayWin,
+enum LogLevel {
+    Info,
+    Warning,
+    Error,
 }
 
 fn main() {
-    let results = [Outcome::HomeWin, Outcome::Draw, Outcome::AwayWin];
-    let latest = results[1];
+    let levels = [LogLevel::Info, LogLevel::Warning, LogLevel::Error];
+    let latest = levels[1];
     println!("{latest:?}");
-    println!("{}", latest == Outcome::HomeWin);
+    println!("{}", latest == LogLevel::Error);
 }
 ```
 
@@ -192,85 +192,201 @@ fn main() {
 
 `.unwrap()` takes the value out and **panics** on `None`. It's fine in quick experiments and tests, but in real code prefer handling the `None` case: a panic on a microcontroller means the device stops working.
 
+## More pattern tools
+
+A few more pieces of pattern syntax come up constantly in real code:
+
+```rust
+#[derive(Debug)]
+enum Door {
+    Locked,
+    Unlocked { by: String },
+    Alarm(u8),
+}
+
+fn main() {
+    let doors = [
+        Door::Locked,
+        Door::Unlocked { by: "Ana".to_string() },
+        Door::Alarm(2),
+        Door::Alarm(5),
+    ];
+
+    // matches!: a quick yes/no test against a pattern
+    let alarms = doors.iter().filter(|d| matches!(d, Door::Alarm(_))).count();
+    println!("{alarms} doors in alarm");
+
+    // @ binds the value while also testing it against a range
+    for door in &doors {
+        let action = match door {
+            Door::Alarm(level @ 4..=5) => format!("call security (level {level})"),
+            Door::Alarm(level) => format!("log it (level {level})"),
+            Door::Unlocked { by } => format!("unlocked by {by}"),
+            Door::Locked => "nothing to do".to_string(),
+        };
+        println!("{action}");
+    }
+
+    // Slice patterns: match on the shape of a list
+    let words = ["move", "north", "3"];
+    match words.as_slice() {
+        [] => println!("empty command"),
+        ["stop"] => println!("stopping"),
+        ["move", direction, steps] => println!("moving {direction} by {steps}"),
+        [first, .., last] => println!("unknown: starts {first}, ends {last}"),
+        [only] => println!("unknown single word {only}"),
+    }
+}
+```
+
+`words.as_slice()` turns the array (or a `Vec`) into a slice, which is what slice patterns match. `..` stands for "any number of elements in between".
+
+`Option` has methods for the common steps, so you rarely need a full `match`:
+
+```rust
+fn main() {
+    let config = vec![("port", "8080"), ("host", "example.org")];
+    let lookup = |key: &str| config.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+
+    // and_then: the next step can also fail (here, parsing)
+    let port: Option<u16> = lookup("port").and_then(|text| text.parse().ok());
+    let timeout: Option<u16> = lookup("timeout").and_then(|text| text.parse().ok());
+    println!("{port:?} {timeout:?}");
+
+    // ok_or: turn a missing value into an error with a reason
+    let host: Result<&str, String> = lookup("host").ok_or("host is required".to_string());
+    println!("{host:?}");
+
+    // take: move the value out and leave None behind
+    let mut pending_job: Option<String> = Some("resize image 17".to_string());
+    if let Some(job) = pending_job.take() {
+        println!("running {job}");
+    }
+    println!("left behind: {pending_job:?}");
+}
+```
+
+(`lookup` is a closure, covered in the Borrowing lesson's "Closures in one minute". `.find` returns the first matching item, or `None`.)
+
 ## Practice
 
-:::exercise rust-enum-outcome From score to outcome
-Write `outcome(home: u8, away: u8) -> Outcome` and `points(o: Outcome, for_home: bool) -> u8`, which returns the league points (3 for a win, 1 for a draw, 0 for a loss) for the home team if `for_home` is true, otherwise for the away team. Use `match`.
+:::exercise rust-enum-payment A card payment's life
+A card payment moves through states: it starts `Pending`, the bank either authorises an amount or declines it, an authorised payment is captured (the money is actually taken), and a captured payment can be refunded.
+
+Write `apply(state: Payment, event: Event) -> Option<Payment>` that returns the new state, or `None` if the event isn't allowed in that state:
+
+| State | Event | New state |
+| --- | --- | --- |
+| `Pending` | `Authorise(amount)` | `Authorised { amount }` |
+| `Pending` | `Decline` | `Declined` |
+| `Authorised { amount }` | `Capture` | `Captured { amount }` |
+| `Captured { amount }` | `Refund` | `Refunded { amount }` |
+| anything else | | `None` |
+
+Then write `amount_taken(state: Payment) -> u64`: the amount in pence the shop has actually collected. Only a `Captured` payment counts.
 
 @@starter
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Outcome {
-    HomeWin,
-    Draw,
-    AwayWin,
+enum Payment {
+    Pending,
+    Authorised { amount: u64 },
+    Captured { amount: u64 },
+    Refunded { amount: u64 },
+    Declined,
 }
 
-fn outcome(home: u8, away: u8) -> Outcome {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Event {
+    Authorise(u64),
+    Decline,
+    Capture,
+    Refund,
+}
+
+fn apply(state: Payment, event: Event) -> Option<Payment> {
     todo!()
 }
 
-fn points(o: Outcome, for_home: bool) -> u8 {
+fn amount_taken(state: Payment) -> u64 {
     todo!()
 }
 
 @@solution
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Outcome {
-    HomeWin,
-    Draw,
-    AwayWin,
+enum Payment {
+    Pending,
+    Authorised { amount: u64 },
+    Captured { amount: u64 },
+    Refunded { amount: u64 },
+    Declined,
 }
 
-fn outcome(home: u8, away: u8) -> Outcome {
-    if home > away {
-        Outcome::HomeWin
-    } else if home == away {
-        Outcome::Draw
-    } else {
-        Outcome::AwayWin
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Event {
+    Authorise(u64),
+    Decline,
+    Capture,
+    Refund,
+}
+
+fn apply(state: Payment, event: Event) -> Option<Payment> {
+    match (state, event) {
+        (Payment::Pending, Event::Authorise(amount)) => Some(Payment::Authorised { amount }),
+        (Payment::Pending, Event::Decline) => Some(Payment::Declined),
+        (Payment::Authorised { amount }, Event::Capture) => Some(Payment::Captured { amount }),
+        (Payment::Captured { amount }, Event::Refund) => Some(Payment::Refunded { amount }),
+        _ => None,
     }
 }
 
-fn points(o: Outcome, for_home: bool) -> u8 {
-    match (o, for_home) {
-        (Outcome::Draw, _) => 1,
-        (Outcome::HomeWin, true) | (Outcome::AwayWin, false) => 3,
+fn amount_taken(state: Payment) -> u64 {
+    match state {
+        Payment::Captured { amount } => amount,
         _ => 0,
     }
 }
 
 @@tests
-/// Scores become outcomes
+/// The happy path: authorise, capture, refund
 #[test]
-fn outcomes() {
-    assert_eq!(outcome(2, 0), Outcome::HomeWin);
-    assert_eq!(outcome(1, 1), Outcome::Draw);
-    assert_eq!(outcome(0, 3), Outcome::AwayWin);
+fn happy_path() {
+    let s = apply(Payment::Pending, Event::Authorise(2_500)).unwrap();
+    assert_eq!(s, Payment::Authorised { amount: 2_500 });
+    let s = apply(s, Event::Capture).unwrap();
+    assert_eq!(s, Payment::Captured { amount: 2_500 });
+    assert_eq!(apply(s, Event::Refund), Some(Payment::Refunded { amount: 2_500 }));
 }
 
-/// A home win is 3 points for home, 0 for away
+/// A pending payment can be declined
 #[test]
-fn home_win_points() {
-    assert_eq!(points(Outcome::HomeWin, true), 3);
-    assert_eq!(points(Outcome::HomeWin, false), 0);
+fn declined() {
+    assert_eq!(apply(Payment::Pending, Event::Decline), Some(Payment::Declined));
 }
 
-/// A draw is 1 point each
+/// Events in the wrong state are refused
 #[test]
-fn draw_points() {
-    assert_eq!(points(Outcome::Draw, true), 1);
-    assert_eq!(points(Outcome::Draw, false), 1);
+fn invalid_transitions() {
+    assert_eq!(apply(Payment::Pending, Event::Capture), None);
+    assert_eq!(apply(Payment::Authorised { amount: 100 }, Event::Refund), None);
+    assert_eq!(apply(Payment::Captured { amount: 100 }, Event::Capture), None);
+    assert_eq!(apply(Payment::Declined, Event::Authorise(100)), None);
+    assert_eq!(apply(Payment::Refunded { amount: 100 }, Event::Refund), None);
 }
 
-/// An away win is 3 points for away
+/// Only captured payments have taken money
 #[test]
-fn away_win_points() {
-    assert_eq!(points(Outcome::AwayWin, false), 3);
-    assert_eq!(points(Outcome::AwayWin, true), 0);
+fn taken() {
+    assert_eq!(amount_taken(Payment::Captured { amount: 999 }), 999);
+    assert_eq!(amount_taken(Payment::Authorised { amount: 999 }), 0);
+    assert_eq!(amount_taken(Payment::Refunded { amount: 999 }), 0);
+    assert_eq!(amount_taken(Payment::Pending), 0);
 }
 
 @@hint
-You can match on a tuple: `match (o, for_home) { (Outcome::Draw, _) => 1, ... }`.
+Match on a tuple of both values: `match (state, event) { (Payment::Pending, Event::Authorise(amount)) => Some(Payment::Authorised { amount }), ... }`. Finish with `_ => None` for every combination you didn't list.
+
+@@hint
+`amount_taken` needs only two arms: `Payment::Captured { amount } => amount` and `_ => 0`.
 :::
 
 :::exercise rust-option-implied Safe implied probability

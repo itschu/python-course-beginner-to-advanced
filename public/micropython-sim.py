@@ -20,6 +20,7 @@ fresh board.
 """
 import math as _math
 import random as _random
+from collections import namedtuple as _namedtuple
 import sys as _sys
 import time as _time
 import types as _types
@@ -47,6 +48,15 @@ class _World:
         self.log = []
         self.trace = False
         self.in_callback = False
+        self.bus_trace = []      # BusEvent records of every I2C transfer
+        self.i2c_faults = {}     # address -> [fault dict] injected with i2c_fault()
+        self.i2c_pins = {}       # I2C bus id -> (scl pin id, sda pin id), when given
+        self.i2c_wiring = {"pullup_ohms": 4700, "capacitance_pf": 50}
+        self.fault_rng = _random.Random(4321)   # separate, so faults don't change ADC noise
+        self.plants = {}         # ADC channel -> _Plant
+        self.bus_free_us = 0.0   # when the last I2C event on the wire ended
+        self.irq_enabled = True  # machine.disable_irq() holds callbacks back until enable_irq()
+        self.pending_irqs = []
 
 
 _world = None
@@ -63,6 +73,8 @@ def _set_level(pin_id, value, source="code"):
         return
     _world.levels[pin_id] = value
     _world.history.setdefault(pin_id, []).append((_now_ms(), value))
+    if value == 1 and _world.i2c_faults:
+        _clock_stuck_bus(pin_id)
     if _world.trace:
         print(f"[{_now_ms():>6} ms] GP{pin_id} -> {value}")
     pin = _world.pins.get(pin_id)
@@ -73,6 +85,11 @@ def _set_level(pin_id, value, source="code"):
 
 
 def _run_callback(fn, arg):
+    if not _world.irq_enabled:
+        # Hardware latches the request; several edges while disabled still run the handler once.
+        if not any(f is fn and a is arg for f, a in _world.pending_irqs):
+            _world.pending_irqs.append((fn, arg))
+        return
     if _world.in_callback:
         return
     _world.in_callback = True
@@ -168,6 +185,8 @@ class Pin:
     def value(self, v=None):
         _tick()
         if v is None:
+            if _world.i2c_faults and self._id in _held_sda_pins():
+                return 0
             return _world.levels.get(self._id, 0)
         if self._mode == Pin.IN:
             return None
@@ -243,6 +262,8 @@ class PWM:
             return self._duty
         if not 0 <= value <= 65535:
             raise ValueError("duty_u16 must be between 0 and 65535")
+        if _world.plants:
+            _advance_plants()            # the old duty drove the plant until now
         self._duty = int(value)
         self.history.append((_now_ms(), self._duty))
         _tick()
@@ -286,49 +307,198 @@ class ADC:
         return raw12 << 4 | raw12 >> 8
 
 
+BusEvent = _namedtuple("BusEvent", "t_us kind byte ack")
+BusEvent.__doc__ = """One event on the simulated I2C bus, as a logic analyser's I2C decoder shows it.
+
+kind is "start", "restart", "stop", "byte" (byte = the value, ack = True for ACK, False for NACK),
+"timeout" (SCL held low too long) or "arb_lost" (SDA low when the controller sent a 1)."""
+
+_EIO, _ENODEV, _ETIMEDOUT = 5, 19, 110
+_RP2040_INTERNAL_PULLUP_OHMS = 60_000    # the datasheet gives 50 to 80 kΩ
+
+
+def _rise_time_ratio(freq):
+    """Rise time of the bus lines (0.8473 R C, 30% to 70%) over the I2C limit for this speed."""
+    wiring = _world.i2c_wiring
+    ohms = wiring["pullup_ohms"] or _RP2040_INTERNAL_PULLUP_OHMS
+    rise_ns = 0.8473 * ohms * wiring["capacitance_pf"] * 1e-3
+    limit_ns = 1000 if freq <= 100_000 else 300 if freq <= 400_000 else 120
+    return rise_ns / limit_ns
+
+
+def _active_faults(address, mode=None):
+    now = _world.now_us
+    return [f for f in _world.i2c_faults.get(address, ())
+            if f["at_us"] <= now and (f["until_us"] is None or now < f["until_us"])
+            and not f.get("released") and (mode is None or f["mode"] == mode)]
+
+
+def _bus_stuck():
+    return any(_active_faults(address, "stuck") for address in _world.i2c_faults)
+
+
+def _held_sda_pins():
+    if not _bus_stuck():
+        return set()
+    return {sda for _, sda in _world.i2c_pins.values()}
+
+
+def _clock_stuck_bus(pin_id):
+    """A rising edge on an SCL pin clocks a stuck device on by one bit, until it lets go of SDA."""
+    if pin_id not in {scl for scl, _ in _world.i2c_pins.values()}:
+        return
+    for address in list(_world.i2c_faults):
+        for fault in _active_faults(address, "stuck"):
+            fault["clocks_left"] -= 1
+            if fault["clocks_left"] <= 0:
+                fault["released"] = True
+
+
+def _fires(fault):
+    return fault["rate"] >= 1 or _world.fault_rng.random() < fault["rate"]
+
+
 class I2C:
-    def __init__(self, id=0, scl=None, sda=None, freq=400_000):
+    def __init__(self, id=0, scl=None, sda=None, freq=400_000, timeout=50_000):
         self._id = id
         self._freq = freq
+        self._timeout_us = timeout
         self._pointer = {}
+        self._t = 0.0
+        self._open = False                   # a transfer ended without a STOP (writeto(..., stop=False))
+        pins = [p._id if isinstance(p, Pin) else p for p in (scl, sda)]
+        if None not in pins:
+            _world.i2c_pins[id] = tuple(pins)
+            for pin_id in pins:                      # an idle bus rests high, held by its pull-ups
+                if _world.levels.get(pin_id) != 1:
+                    _world.levels[pin_id] = 1
+                    _world.history.setdefault(pin_id, []).append((_now_ms(), 1))
+
+    # -- the wire, event by event (time stamps only; the clock moves as before)
+
+    def _event(self, kind, byte=None, ack=None, bits=1):
+        _world.bus_trace.append(BusEvent(round(self._t, 2), kind, byte, ack))
+        self._t += bits * 1_000_000 / self._freq
+        _world.bus_free_us = self._t
+
+    def _begin(self):
+        # Transfers that follow each other quickly (a scan) can't overlap on the wire.
+        self._t = max(float(_world.now_us), _world.bus_free_us)
+
+    def _start(self, kind="start"):
+        if kind == "start" and self._open:
+            kind = "restart"
+        elif kind == "start":
+            self._begin()
+        self._open = False
+        self._event(kind)
+        ratio = _rise_time_ratio(self._freq)
+        if _bus_stuck() or ratio > 3:
+            self._event("arb_lost")
+            raise OSError(_EIO, "EIO")
+
+    def _address(self, addr, read):
+        dev = _world.i2c_devices.get(addr)
+        nacked = dev is None or any(_fires(f) for f in _active_faults(addr, "nack"))
+        self._event("byte", (addr << 1) | (1 if read else 0), not nacked, bits=9)
+        if nacked:
+            self._event("stop")
+            raise OSError(_ENODEV, "ENODEV: no I2C device answered at address " + hex(addr))
+        if any(_fires(f) for f in _active_faults(addr, "timeout")):
+            self._event("timeout")
+            _advance(self._timeout_us)
+            raise OSError(_ETIMEDOUT, "ETIMEDOUT")
+        return dev
+
+    def _write_byte(self, byte):
+        self._event("byte", byte & 0xFF, True, bits=9)
+
+    def _read_byte(self, addr, value, last):
+        value &= 0xFF
+        for fault in _active_faults(addr, "corrupt"):
+            if _fires(fault):
+                value ^= 1 << _world.fault_rng.randrange(8)
+        ratio = _rise_time_ratio(self._freq)
+        if ratio > 1 and value and _world.fault_rng.random() < min(0.9, (ratio - 1) * 0.5):
+            ones = [b for b in range(8) if value >> b & 1]
+            value &= ~(1 << _world.fault_rng.choice(ones))   # a slow rising edge reads as 0
+        self._event("byte", value, not last, bits=9)
+        return value
+
+    def _mem_bytes(self, memaddr, addrsize):
+        return [memaddr >> 8 & 0xFF, memaddr & 0xFF] if addrsize == 16 else [memaddr & 0xFF]
+
+    # -- the MicroPython API
 
     def scan(self):
         _tick()
-        return sorted(_world.i2c_devices)
+        found = []
+        self._begin()
+        if _bus_stuck() or _rise_time_ratio(self._freq) > 3:
+            self._event("start")
+            self._event("arb_lost")
+            return found
+        for addr in sorted(set(range(0x08, 0x78)) | set(_world.i2c_devices)):
+            self._event("start")
+            acked = addr in _world.i2c_devices and not any(_fires(f) for f in _active_faults(addr, "nack"))
+            self._event("byte", addr << 1, acked, bits=9)
+            self._event("stop")
+            if acked:
+                found.append(addr)
+        return found
 
     def _device(self, addr):
         _tick()
-        dev = _world.i2c_devices.get(addr)
-        if dev is None:
-            raise OSError(19, "ENODEV: no I2C device answered at address " + hex(addr))
-        return dev
+        self._start()
+        return self._address(addr, read=False)
 
     def readfrom_mem(self, addr, memaddr, nbytes, addrsize=8):
         dev = self._device(addr)
-        return bytes(dev.read(memaddr + i) for i in range(nbytes))
+        for b in self._mem_bytes(memaddr, addrsize):
+            self._write_byte(b)
+        self._start("restart")
+        self._address(addr, read=True)
+        data = bytes(self._read_byte(addr, dev.read(memaddr + i), i == nbytes - 1) for i in range(nbytes))
+        self._event("stop")
+        return data
 
     def readfrom_mem_into(self, addr, memaddr, buf, addrsize=8):
-        data = self.readfrom_mem(addr, memaddr, len(buf))
+        data = self.readfrom_mem(addr, memaddr, len(buf), addrsize)
         buf[:] = data
 
     def writeto_mem(self, addr, memaddr, buf, addrsize=8):
         dev = self._device(addr)
+        for b in self._mem_bytes(memaddr, addrsize):
+            self._write_byte(b)
         for i, b in enumerate(bytes(buf)):
+            self._write_byte(b)
             dev.write(memaddr + i, b)
+        self._event("stop")
 
     def writeto(self, addr, buf, stop=True):
         dev = self._device(addr)
         data = bytes(buf)
+        for b in data:
+            self._write_byte(b)
         if data:
             self._pointer[addr] = data[0]
             for i, b in enumerate(data[1:]):
                 dev.write(data[0] + i, b)
+        if stop:
+            self._event("stop")
+        self._open = not stop
         return 1
 
     def readfrom(self, addr, nbytes, stop=True):
-        dev = self._device(addr)
+        _tick()
+        self._start()
+        dev = self._address(addr, read=True)
         start = self._pointer.get(addr, 0)
-        return bytes(dev.read(start + i) for i in range(nbytes))
+        data = bytes(self._read_byte(addr, dev.read(start + i), i == nbytes - 1) for i in range(nbytes))
+        if stop:
+            self._event("stop")
+        self._open = not stop
+        return data
 
 
 class SoftI2C(I2C):
@@ -444,11 +614,19 @@ def idle():
 
 
 def disable_irq():
-    return 0
+    """Hold back pin and timer callbacks. Returns the previous state for enable_irq()."""
+    previous = 1 if _world.irq_enabled else 0
+    _world.irq_enabled = False
+    return previous
 
 
-def enable_irq(state=0):
-    return None
+def enable_irq(state=1):
+    """Restore the state disable_irq() returned; callbacks that came due meanwhile run now, once each."""
+    if state:
+        _world.irq_enabled = True
+        pending, _world.pending_irqs = _world.pending_irqs, []
+        for fn, arg in pending:
+            _run_callback(fn, arg)
 
 
 def reset_cause():
@@ -562,7 +740,10 @@ def history(pin):
 def level(pin):
     if isinstance(pin, Pin):
         pin = pin._id
-    return _world.levels.get(_PIN_NAMES.get(pin, pin), 0)
+    pin = _PIN_NAMES.get(pin, pin)
+    if _world.i2c_faults and pin in _held_sda_pins():
+        return 0
+    return _world.levels.get(pin, 0)
 
 
 def waveform(pin, until_ms=None, step_ms=100):
@@ -687,6 +868,148 @@ def events():
     return list(_world.log)
 
 
+# ------------------------------------------------------------------ pico_sim: bus faults and traces
+
+
+_FAULT_MODES = ("nack", "timeout", "stuck", "corrupt")
+
+
+def i2c_fault(address, mode, at_ms=0, until_ms=None, rate=1.0, clocks=3):
+    """Make the device at address misbehave from at_ms (until until_ms, or for good).
+
+    mode is "nack" (it stops acknowledging its address: unplugged, unpowered or wrong address),
+    "timeout" (it holds SCL low too long during its transfers), "stuck" (it holds SDA low, so the
+    whole bus fails until SCL is clocked `clocks` times by hand) or "corrupt" (one bit flips in
+    bytes read from it). rate is the chance that each transfer (each byte, for "corrupt") is hit.
+    """
+    if mode not in _FAULT_MODES:
+        raise ValueError(f"mode must be one of {_FAULT_MODES}")
+    _world.i2c_faults.setdefault(address, []).append({
+        "mode": mode, "at_us": int(at_ms * 1000),
+        "until_us": None if until_ms is None else int(until_ms * 1000),
+        "rate": rate, "clocks_left": clocks, "released": False,
+    })
+
+
+def clear_i2c_faults():
+    """Remove every injected I2C fault."""
+    _world.i2c_faults.clear()
+
+
+def set_i2c_wiring(pullup_ohms=4700, capacitance_pf=50):
+    """The I2C bus's pull-up resistors (None: only the RP2040's weak internal ones) and capacitance.
+
+    The rise time is 0.8473 x R x C. If it's over the I2C limit for the bus speed (1000 ns at
+    100 kHz, 300 ns at 400 kHz, 120 ns above), bytes read back lose bits; at over three times the
+    limit the bus doesn't work at all.
+    """
+    _world.i2c_wiring = {"pullup_ohms": pullup_ohms, "capacitance_pf": capacitance_pf}
+
+
+def bus_trace(address=None, clear=False):
+    """Every I2C event so far as BusEvent(t_us, kind, byte, ack), like a logic analyser capture.
+
+    With address, only the transfers to that device. clear=True empties the capture afterwards.
+    """
+    events = list(_world.bus_trace)
+    if address is not None:
+        transfers = []
+        for e in events:
+            if e.kind == "start" or not transfers:
+                transfers.append([])
+            transfers[-1].append(e)
+        events = [e for t in transfers if any(
+            b.kind == "byte" and a.kind in ("start", "restart") and b.byte >> 1 == address
+            for a, b in zip(t, t[1:])) for e in t]
+    if clear:
+        _world.bus_trace.clear()
+    return events
+
+
+def bus_trace_text(events=None):
+    """A bus trace as text, one event per line, the way a logic analyser's I2C decoder lists it."""
+    events = bus_trace() if events is None else events
+    lines = ["    t (µs)  event"]
+    after_start = False
+    for e in events:
+        if e.kind == "byte":
+            note = ""
+            if after_start:
+                note = f"   address 0x{e.byte >> 1:02x} {'read' if e.byte & 1 else 'write'}"
+            lines.append(f"{e.t_us:>10.1f}  0x{e.byte:02x} {'ACK' if e.ack else 'NACK'}{note}")
+        else:
+            lines.append(f"{e.t_us:>10.1f}  {e.kind.upper().replace('_', ' ')}")
+        after_start = e.kind in ("start", "restart")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ pico_sim: physical plants
+
+
+class _Plant:
+    def __init__(self, pwm_pin, update, output, state, dt_us):
+        self.pwm_pin = pwm_pin
+        self.update = update
+        self.output = output
+        self.state = state
+        self.dt_us = dt_us
+        self.last_us = _world.now_us
+        self.history = [(_now_ms(), state)]
+
+    def advance(self):
+        pwm = _world.pwm.get(self.pwm_pin)
+        duty = 0.0 if pwm is None else pwm._duty / 65535
+        dt_s = self.dt_us / 1_000_000
+        while self.last_us + self.dt_us <= _world.now_us:
+            self.state = self.update(self.state, duty, dt_s, self.last_us / 1_000_000)
+            self.last_us += self.dt_us
+            self.history.append((self.last_us // 1000, self.state))
+
+
+def _advance_plants():
+    for plant in list(_world.plants.values()):
+        plant.advance()
+
+
+def set_plant(adc_pin, pwm_pin, update, output, state, dt_ms=10, noise=0.0):
+    """Simulate a physical system driven by PWM on pwm_pin and measured on ADC pin adc_pin.
+
+    Every dt_ms of simulated time, state = update(state, duty, dt_s, t_s), where duty is the PWM
+    duty from 0.0 to 1.0. The ADC reads output(state) volts (plus Gaussian noise).
+    """
+    if isinstance(adc_pin, Pin):
+        adc_pin = adc_pin._id
+    if isinstance(pwm_pin, Pin):
+        pwm_pin = pwm_pin._id
+    channel = adc_pin - 26 if adc_pin >= 26 else adc_pin
+    plant = _Plant(pwm_pin, update, output, state, max(1, int(dt_ms * 1000)))
+    _world.plants[channel] = plant
+
+    def volts(t, plant=plant):
+        plant.advance()
+        return plant.output(plant.state)
+
+    _world.adc_sources[channel] = (volts, noise)
+
+
+def _plant(adc_pin):
+    if isinstance(adc_pin, Pin):
+        adc_pin = adc_pin._id
+    plant = _world.plants[adc_pin - 26 if adc_pin >= 26 else adc_pin]
+    plant.advance()
+    return plant
+
+
+def plant_state(adc_pin):
+    """The simulated plant's state now."""
+    return _plant(adc_pin).state
+
+
+def plant_history(adc_pin):
+    """[(time_ms, state), ...] at every step of the simulated plant."""
+    return list(_plant(adc_pin).history)
+
+
 # ------------------------------------------------------------------ time additions
 
 
@@ -740,7 +1063,9 @@ def _install():
     for name in ("reset", "now_ms", "history", "level", "waveform", "press", "set_input", "set_adc",
                  "set_core_temperature", "set_temperature", "set_acceleration", "add_i2c_device",
                  "remove_i2c_device", "i2c_device", "uart_feed", "uart_output", "pwm_duty", "pwm_history",
-                 "trace", "events", "I2CDevice", "TMP102", "MPU6050", "WatchdogReset"):
+                 "trace", "events", "I2CDevice", "TMP102", "MPU6050", "WatchdogReset",
+                 "i2c_fault", "clear_i2c_faults", "set_i2c_wiring", "bus_trace", "bus_trace_text", "BusEvent",
+                 "set_plant", "plant_state", "plant_history"):
         setattr(sim, name, g[name])
 
     upy = _types.ModuleType("micropython")

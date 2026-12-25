@@ -1,7 +1,7 @@
 ---
 title: Smart pointers and trait objects
-summary: Box, Rc and RefCell for data that doesn't fit simple ownership, and dyn Trait for collections of different types.
-minutes: 55
+summary: Box, Rc, RefCell, Weak and Cell for data that doesn't fit simple ownership, Deref, and dyn Trait for collections of different types.
+minutes: 75
 kind: lesson
 language: rust
 ---
@@ -116,29 +116,30 @@ Sometimes a value genuinely has several owners. `Rc<T>` (reference counted) keep
 use std::rc::Rc;
 
 #[derive(Debug)]
-struct League {
-    name: String,
+struct PriceList {
+    currency: String,
+    vat_percent: u64,
 }
 
 #[derive(Debug)]
-struct Team {
+struct Checkout {
     name: String,
-    league: Rc<League>,
+    prices: Rc<PriceList>,
 }
 
 fn main() {
-    let prem = Rc::new(League { name: "Premier League".to_string() });
-    let a = Team { name: "Arsenal".to_string(), league: Rc::clone(&prem) };
-    let b = Team { name: "Chelsea".to_string(), league: Rc::clone(&prem) };
-    println!("owners: {}", Rc::strong_count(&prem));     // 3: prem, a and b
-    println!("{} and {} play in the {}", a.name, b.name, a.league.name);
-    drop(a);
-    println!("owners: {}", Rc::strong_count(&prem));
-    println!("{}", b.league.name);
+    let prices = Rc::new(PriceList { currency: "GBP".to_string(), vat_percent: 20 });
+    let web = Checkout { name: "web".to_string(), prices: Rc::clone(&prices) };
+    let app = Checkout { name: "app".to_string(), prices: Rc::clone(&prices) };
+    println!("owners: {}", Rc::strong_count(&prices));     // 3: prices, web and app
+    println!("{} and {} both charge {}% VAT in {}", web.name, app.name, web.prices.vat_percent, web.prices.currency);
+    drop(web);
+    println!("owners: {}", Rc::strong_count(&prices));
+    println!("{}", app.prices.currency);
 }
 ```
 
-`Rc::clone` doesn't copy the league; it just adds 1 to the count. `Rc` only gives shared (read-only) access, and it isn't thread-safe; its thread-safe twin, `Arc`, is in [Fearless concurrency](/learn/professional-rust/concurrency).
+`Rc::clone` doesn't copy the price list; it just adds 1 to the count. `Rc` only gives shared (read-only) access, and it isn't thread-safe; its thread-safe twin, `Arc`, is in [Fearless concurrency](/learn/professional-rust/concurrency).
 
 ## RefCell: changing shared data
 
@@ -162,9 +163,106 @@ fn main() {
 
 `Rc<RefCell<T>>` is a common pattern for things like GUI state or graphs. But reach for it last: designs where data has a clear single owner are simpler and catch more mistakes at compile time.
 
-:::warning Reference cycles leak
-Two `Rc`s pointing at each other never reach a count of zero, so they're never freed. Use `std::rc::Weak` for back-pointers (like a child pointing to its parent).
-:::
+## Weak: pointers that don't own
+
+Two `Rc`s pointing at each other never reach a count of zero, so they're never freed: a **memory leak**, even in safe Rust. Trees are the classic case: a parent owns its children, and each child wants to know its parent. If both directions were `Rc`, neither could ever be dropped.
+
+The fix is `std::rc::Weak`: a pointer that doesn't count as an owner. You get one with `Rc::downgrade(&rc)`, and use it with `weak.upgrade()`, which returns `Some(Rc)` if the value still exists and `None` if it has been dropped. Ownership goes down the tree; `Weak` points back up:
+
+```rust
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+#[derive(Debug)]
+struct Location {
+    name: String,
+    parent: RefCell<Weak<Location>>,          // up: doesn't own
+    children: RefCell<Vec<Rc<Location>>>,     // down: owns
+}
+
+fn new_location(name: &str) -> Rc<Location> {
+    Rc::new(Location { name: name.to_string(), parent: RefCell::new(Weak::new()), children: RefCell::new(Vec::new()) })
+}
+
+fn main() {
+    let warehouse = new_location("Leeds DC");
+    let aisle = new_location("Aisle 4");
+    *aisle.parent.borrow_mut() = Rc::downgrade(&warehouse);
+    warehouse.children.borrow_mut().push(Rc::clone(&aisle));
+
+    let parent_name = aisle.parent.borrow().upgrade().map(|p| p.name.clone());
+    println!("{} is in {parent_name:?}", aisle.name);
+    println!("warehouse: {} strong, {} weak", Rc::strong_count(&warehouse), Rc::weak_count(&warehouse));
+    println!("aisle: {} strong", Rc::strong_count(&aisle));   // the warehouse's list and our variable
+
+    drop(warehouse);                                           // nothing else owns it, so it's freed
+    println!("parent after drop: {:?}", aisle.parent.borrow().upgrade().map(|p| p.name.clone()));
+}
+```
+
+Because the child only holds a `Weak`, dropping `warehouse` really frees it, and the child finds out through `upgrade()` returning `None`. You'll build a full location tree in the last exercise. (Many tree-shaped programs avoid all of this by storing nodes in a `Vec` and referring to parents and children by index: simpler, faster, and no reference counting at all. Consider that first.)
+
+## Cell, Deref and Drop
+
+Three more pieces complete the picture:
+
+- **`Cell<T>`** is `RefCell`'s simpler cousin for `Copy` values such as counters and flags. `get` and `set` copy the value in and out, so no borrow is ever held and nothing can panic. Use it for a hit counter inside a struct that's otherwise shared read-only.
+- **`Deref`** is the trait that lets a smart pointer be used like what it points to: `Box<Tree>` calls `Tree` methods, `Rc<PriceList>` gives you `.vat_percent`, and `String` gives you every `&str` method. Implement it for your own smart pointers and wrappers, not to fake inheritance between ordinary structs.
+- **`Drop`** runs when the last owner goes away. For an `Rc`, that's when the count reaches zero. [Resources and API patterns](/learn/professional-rust/resources-and-api-patterns) uses it for guards that release resources.
+
+```rust
+use std::cell::Cell;
+use std::ops::Deref;
+
+struct CachedPage {
+    html: String,
+    hits: Cell<u32>,                 // changed through &self
+}
+
+impl CachedPage {
+    fn serve(&self) -> &str {
+        self.hits.set(self.hits.get() + 1);
+        &self.html
+    }
+}
+
+/// A string that is always lower case, usable anywhere a &str is.
+struct Lowercase(String);
+
+impl Lowercase {
+    fn new(text: &str) -> Self {
+        Lowercase(text.to_lowercase())
+    }
+}
+
+impl Deref for Lowercase {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn main() {
+    let page = CachedPage { html: "<h1>Opening hours</h1>".to_string(), hits: Cell::new(0) };
+    page.serve();
+    page.serve();
+    println!("{} served {} times", page.serve(), page.hits.get());
+
+    let email = Lowercase::new("Ana@Example.ORG");
+    println!("{} {} {}", email.len(), email.ends_with(".org"), &*email);   // str methods through Deref
+}
+```
+
+## Which traits can be trait objects?
+
+Not every trait can be used as `dyn Trait`. A trait is **dyn compatible** (older documentation says "object safe") only if the compiler can build a vtable for it, which rules out:
+
+- methods that return `Self` (the size of `Self` isn't known behind a `dyn` pointer), unless marked `where Self: Sized`;
+- generic methods, like `fn process<T>(&self, x: T)` (a vtable can't hold infinitely many versions);
+- associated functions with no `self`, like `fn new() -> Self`, again unless marked `where Self: Sized`.
+
+`Clone` isn't dyn compatible (`clone` returns `Self`), so `Box<dyn Clone>` doesn't compile. When you design a trait you expect to use as `dyn`, keep its methods to `&self`/`&mut self` with concrete types, and put generic helpers in a separate extension trait or mark them `where Self: Sized`. The compiler's error, when you get this wrong, lists exactly which method is the problem.
+
 
 ## Summary
 
@@ -173,6 +271,8 @@ Two `Rc`s pointing at each other never reach a count of zero, so they're never f
 | A single owner (the normal case) | plain values, `String`, `Vec` |
 | A recursive type, or a trait object | `Box<T>`, `Box<dyn Trait>` |
 | Several owners, one thread | `Rc<T>` |
+| A back-pointer that mustn't keep things alive | `Weak<T>` |
+| A `Copy` value changed through `&self` | `Cell<T>` |
 | Several owners that can change it, one thread | `Rc<RefCell<T>>` |
 | Several owners across threads | `Arc<T>`, `Arc<Mutex<T>>` ([Fearless concurrency](/learn/professional-rust/concurrency)) |
 
@@ -345,6 +445,121 @@ fn polynomial() {
 `match self { Expr::Num(n) => *n, Expr::X => x, Expr::Add(a, b) => a.eval(x) + b.eval(x), ... }`. A `Box` can call its contents' methods directly.
 :::
 
+:::exercise prust-weak-tree A warehouse location tree
+A warehouse system models locations as a tree: a distribution centre contains aisles, aisles contain shelves. Each `Location` owns its children (`Rc`) and points back to its parent with a `Weak`, so the tree has no ownership cycles.
+
+- `add_child(parent: &Rc<Location>, name: &str) -> Rc<Location>`: create a location, set its parent link, add it to the parent's children, and return it.
+- `path(location: &Rc<Location>) -> String`: the names from the root down to this location, joined with `/`, like `"Leeds DC/Aisle 4/Shelf B"`. Follow `parent` links upwards with `upgrade()`.
+- `count(location: &Rc<Location>) -> usize`: how many locations are in this subtree, including itself.
+
+@@starter
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+struct Location {
+    name: String,
+    parent: RefCell<Weak<Location>>,
+    children: RefCell<Vec<Rc<Location>>>,
+}
+
+fn root(name: &str) -> Rc<Location> {
+    Rc::new(Location { name: name.to_string(), parent: RefCell::new(Weak::new()), children: RefCell::new(Vec::new()) })
+}
+
+fn add_child(parent: &Rc<Location>, name: &str) -> Rc<Location> {
+    todo!()
+}
+
+fn path(location: &Rc<Location>) -> String {
+    todo!()
+}
+
+fn count(location: &Rc<Location>) -> usize {
+    todo!()
+}
+
+@@solution
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+struct Location {
+    name: String,
+    parent: RefCell<Weak<Location>>,
+    children: RefCell<Vec<Rc<Location>>>,
+}
+
+fn root(name: &str) -> Rc<Location> {
+    Rc::new(Location { name: name.to_string(), parent: RefCell::new(Weak::new()), children: RefCell::new(Vec::new()) })
+}
+
+fn add_child(parent: &Rc<Location>, name: &str) -> Rc<Location> {
+    let child = root(name);
+    *child.parent.borrow_mut() = Rc::downgrade(parent);
+    parent.children.borrow_mut().push(Rc::clone(&child));
+    child
+}
+
+fn path(location: &Rc<Location>) -> String {
+    let mut names = vec![location.name.clone()];
+    let mut current = location.parent.borrow().upgrade();
+    while let Some(node) = current {
+        names.push(node.name.clone());
+        current = node.parent.borrow().upgrade();
+    }
+    names.reverse();
+    names.join("/")
+}
+
+fn count(location: &Rc<Location>) -> usize {
+    1 + location.children.borrow().iter().map(count).sum::<usize>()
+}
+
+@@tests
+/// Builds paths from the root down
+#[test]
+fn paths() {
+    let dc = root("Leeds DC");
+    let aisle = add_child(&dc, "Aisle 4");
+    let shelf = add_child(&aisle, "Shelf B");
+    assert_eq!(path(&shelf), "Leeds DC/Aisle 4/Shelf B");
+    assert_eq!(path(&aisle), "Leeds DC/Aisle 4");
+    assert_eq!(path(&dc), "Leeds DC");
+}
+
+/// Counts every location in a subtree
+#[test]
+fn counts() {
+    let dc = root("DC");
+    let a = add_child(&dc, "A");
+    add_child(&a, "A1");
+    add_child(&a, "A2");
+    add_child(&dc, "B");
+    assert_eq!(count(&dc), 5);
+    assert_eq!(count(&a), 3);
+}
+
+/// Children don't keep their parent alive
+#[test]
+fn no_cycle() {
+    let dc = root("DC");
+    let aisle = add_child(&dc, "Aisle 1");
+    assert_eq!(Rc::strong_count(&dc), 1, "the child must hold a Weak, not an Rc, to its parent");
+    assert_eq!(Rc::strong_count(&aisle), 2);
+    drop(dc);
+    assert!(aisle.parent.borrow().upgrade().is_none());
+    assert_eq!(path(&aisle), "Aisle 1");
+}
+
+@@hint
+`add_child`: make a node with `root(name)`, set `*child.parent.borrow_mut() = Rc::downgrade(parent);`, push `Rc::clone(&child)` onto the parent's children, and return `child`.
+
+@@hint
+`path`: start with this node's name, then loop with `let mut current = location.parent.borrow().upgrade();` and `while let Some(node) = current { ... }`, collecting names. Reverse them and `join("/")`.
+
+@@hint
+`count` is recursive: `1 + location.children.borrow().iter().map(count).sum::<usize>()`.
+:::
+
 :::quiz prust-pointers-check Quick check
 ? Why does a recursive enum like a tree need Box?
 - [ ] Recursion is only allowed on the heap
@@ -369,4 +584,16 @@ fn polynomial() {
 - [x] A panic at run time
 - [ ] The second borrow waits
 > RefCell checks the borrowing rules at run time instead of compile time.
+
+? In a tree, children point to their parent with `Rc` and parents own children with `Rc`. What goes wrong?
+- [ ] Nothing
+- [x] Parent and child keep each other's count above zero, so the tree is never freed
+- [ ] It doesn't compile
+> Make the back-pointer a `Weak`, so only the downward links own.
+
+? Why doesn't `Vec<Box<dyn Clone>>` compile?
+- [ ] Box can't hold traits
+- [x] `Clone::clone` returns `Self`, whose size isn't known behind a `dyn` pointer, so `Clone` isn't dyn compatible
+- [ ] Clone is only for Copy types
+> Methods returning `Self` and generic methods stop a trait from being used as `dyn Trait`.
 :::
