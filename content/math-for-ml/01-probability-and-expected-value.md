@@ -7,6 +7,21 @@ kind: lesson
 
 Machine learning models output probabilities. Diagnosing a patient, blocking a payment, accepting a batch of parts, placing a bet: these are decisions made under uncertainty. All of them rest on a handful of ideas from probability. We'll learn them by computing and simulating, not by proving theorems.
 
+:::info Before you start: the maths this phase assumes
+This phase teaches probability, statistics, linear algebra and the calculus that machine learning needs, but it assumes you're comfortable with secondary-school maths. If any of these feel rusty, spend an evening or two on them first. They aren't taught on this site.
+
+- **Fractions, percentages and ratios**, and the order of operations: [percentages (Maths Is Fun)](https://www.mathsisfun.com/percentage.html), [Khan Academy: pre-algebra](https://www.khanacademy.org/math/pre-algebra)
+- **Rearranging and solving simple equations**: [solving equations (Maths Is Fun)](https://www.mathsisfun.com/algebra/equations-solving.html), [Khan Academy: algebra 1](https://www.khanacademy.org/math/algebra)
+- **Powers, roots and scientific notation** (such as $10^{-6}$): [exponents](https://www.mathsisfun.com/exponent.html), [scientific notation](https://www.mathsisfun.com/numbers/scientific-notation.html)
+- **Exponential growth and decay**: [exponential growth (Maths Is Fun)](https://www.mathsisfun.com/algebra/exponential-growth.html)
+- **Logarithms**: what $\log$ and $\ln$ mean and the basic rules, such as $\log(ab) = \log a + \log b$. Machine learning uses them everywhere (log loss, log scales, log-likelihood). See [logarithms (Maths Is Fun)](https://www.mathsisfun.com/algebra/logarithms.html), [using logs in the real world (BetterExplained)](https://betterexplained.com/articles/using-logs-in-the-real-world/) and [Khan Academy: algebra 2](https://www.khanacademy.org/math/algebra2)
+- **Functions, graphs and the slope of a line**: [functions](https://www.mathsisfun.com/sets/function.html), [slope](https://www.mathsisfun.com/geometry/slope.html)
+- **Summation notation**: reading $\sum_{i=1}^{n} x_i$ as "add up $x_1$ to $x_n$": [sigma notation (Maths Is Fun)](https://www.mathsisfun.com/algebra/sigma-notation.html)
+- **Greek letters as names**: formulas use $\mu$ (mean), $\sigma$ (standard deviation), $\lambda$ (a rate) and $\theta$ (parameters). They're just variable names; each lesson says what they stand for.
+
+The phase's resource list (on the Resources page) adds free courses and videos for the statistics, linear algebra and calculus taught here.
+:::
+
 ## Probability basics
 
 A **probability** is a number from 0 (impossible) to 1 (certain). Three rules cover most of what you need:
