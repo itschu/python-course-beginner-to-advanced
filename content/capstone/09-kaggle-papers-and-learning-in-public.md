@@ -110,11 +110,13 @@ Papers are where new methods appear first. They're dense, but you don't have to 
 | Kaunitz, Zhong & Kreiner, *Beating the bookies with their own numbers* (2017) | A betting strategy using market odds, and what happened when bookmakers noticed |
 | Hubáček, Šourek & Železný, *Exploiting sports-betting market using machine learning* (2019) | Why a betting model should be deliberately *different* from the bookmaker's, not just accurate |
 | [Chen & Guestrin, *XGBoost* (2016)](https://arxiv.org/abs/1603.02754) | Gradient boosting at scale |
-| Grinsztajn, Oyallon & Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?* (2022) | Evidence behind "start with gradient boosting" |
+| Grinsztajn, Oyallon & Varoquaux, *Why do tree-based models still outperform deep learning on tabular data?* (2022) | Evidence behind "start with gradient boosting", and the picture that tabular foundation models such as TabPFN are now changing for small tables ([Deep learning or gradient boosting?](/learn/deep-learning/deep-learning-vs-boosting)) |
 | Guo et al., *On Calibration of Modern Neural Networks* (2017) | Why neural nets are overconfident, and temperature scaling |
 | [He et al., *Deep Residual Learning for Image Recognition* (2015)](https://arxiv.org/abs/1512.03385) | ResNets, the networks you fine-tuned |
 | [Vaswani et al., *Attention Is All You Need* (2017)](https://arxiv.org/abs/1706.03762) | The transformer |
 | Sculley et al., *Hidden Technical Debt in Machine Learning Systems* (2015) | Why ML systems are hard to maintain |
+| Breck et al., *The ML Test Score: A Rubric for ML Production Readiness and Technical Debt Reduction* (2017) | The tests and monitoring behind [Shipping models safely](/learn/capstone/shipping-models-safely) |
+| Ribeiro et al., *Beyond Accuracy: Behavioral Testing of NLP Models with CheckList* (2020) | Behaviour tests: minimum functionality, invariance and directional expectations |
 
 ### From equation to code
 

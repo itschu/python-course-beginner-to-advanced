@@ -5,7 +5,7 @@ minutes: 120
 kind: project
 ---
 
-Part 1 showed the system works on a replayed season. Real operation adds the questions that never stop: *Is the model still healthy? Is this new version actually better? When should we retrain, and when should we roll back?* This lesson builds the tools that answer them, and puts the whole system together.
+Part 1 showed the system runs end to end on a replayed season, and that on the test season it found no edge. That doesn't make the operating work pointless: a model that is roughly as good as the market still has to be kept healthy, and the same tools apply to any model you deploy. Real operation adds the questions that never stop: *Is the model still healthy? Is this new version actually better? When should we retrain, and when should we roll back?* This lesson builds the tools that answer them, and puts the whole system together.
 
 ## The weekly cycle
 
@@ -19,13 +19,13 @@ Any time       API serves stored predictions and on-demand ones; logs every call
 Daily          health checks: data freshness, drift, performance vs the market  (this lesson)
 ```
 
-Every model version gets an ID; every prediction records the version that made it. Rolling back means switching the "champion" pointer to the previous version, which takes seconds.
+Every model version gets an ID; every prediction records the version that made it. Rolling back means switching the "champion" pointer to the previous version, which takes seconds. [Shipping models safely](/learn/capstone/shipping-models-safely) builds the gates and release steps around that pointer; this lesson is about the decisions it serves.
 
 ## Champion versus challenger
 
 Suppose someone proposes a change: halve the time decay (ξ = 0.002 instead of 0.004), so older matches count more. Is the new version (the **challenger**) better than the deployed one (the **champion**)?
 
-Compare them on the **same matches**, and look at the per-match difference in log loss. Because both models face the same matches, the difference is much less noisy than either score alone: that's a **paired** comparison. A **paired bootstrap** (resample matches, recompute the mean difference) gives a confidence interval. This cell replays 2024-25 for both versions, so it takes a few seconds:
+Compare them on the **same matches**, and look at the per-match difference in log loss. Because both models face the same matches, the difference is much less noisy than either score alone: that's a **paired** comparison. A **paired bootstrap** (resample matches, recompute the mean difference) gives a confidence interval. This cell replays the 2025-26 season week by week for both versions, so it takes a few seconds:
 
 ```python
 import numpy as np
@@ -33,7 +33,8 @@ import pandas as pd
 from scipy import stats
 from sklearn.linear_model import PoissonRegressor
 
-matches = pd.read_csv("data/matches.csv", parse_dates=["Date"])
+matches = pd.concat([pd.read_csv("data/matches.csv", parse_dates=["Date"]),
+                     pd.read_csv("data/matches_2025_26.csv", parse_dates=["Date"])], ignore_index=True)
 TEAMS = sorted(matches["HomeTeam"].unique())
 INDEX = {t: i for i, t in enumerate(TEAMS)}
 
@@ -53,8 +54,8 @@ def outcome_probs(lam_home, lam_away):
                             (grid * np.tril(np.ones((11, 11)), -1)).sum(axis=(1, 2))])
 
 def replay(decay):
-    """Weekly walk-forward over 2024-25; returns each match's log loss."""
-    season = matches[matches["Season"] == "2024-25"]
+    """Weekly walk-forward over 2025-26; returns each match's log loss."""
+    season = matches[matches["Season"] == "2025-26"]
     losses = []
     for _, fixtures in season.groupby(season["Date"].dt.to_period("W-SUN"), sort=True):
         history = matches[matches["Date"] < fixtures["Date"].min()]
@@ -78,20 +79,23 @@ print(f"mean difference {diff.mean():+.4f}, 95% interval {low:+.4f} to {high:+.4
 print(f"share of resamples where the challenger is better: {np.mean(boot < 0):.2f}")
 ```
 
-The challenger looks a little better (1.0487 against 1.0507), but the interval runs from −0.0105 to +0.0065: it includes zero comfortably, and only about two resamples in three favour the challenger. A difference this small is well within what luck produces over one season. The right call is **don't promote**: keep collecting evidence, perhaps by running the challenger in **shadow mode** (making and logging predictions that nobody acts on) and comparing again later.
+The challenger looks better (1.0648 against 1.0701), and 90% of resamples favour it. That's tempting, but the 95% interval for the difference runs from −0.0133 to +0.0029, so it still includes zero: a season this noisy can produce a gap like that by luck. The right call is **don't promote yet**. Keep collecting evidence, for example by running the challenger in **shadow mode** (making and logging predictions that nobody acts on) and comparing again as results arrive, or by checking it on more seasons or leagues. Decide in advance how much evidence you need (the `should_promote` rule below), so the decision isn't made by whoever is most excited.
 
 This is the discipline that keeps production models from drifting through a series of changes that were each "slightly better" by luck.
 
 ## Health checks
 
-A model can't tell you it's broken. Automated checks run daily and raise alerts:
+A model can't tell you it's broken. Automated checks run daily and raise alerts: is the data fresh, is performance holding up against the market, and have the model's inputs or outputs drifted? The drift check is the one that's easy to get wrong. [Experiment tracking, saving models and monitoring](/learn/applied-ml/experiments-and-monitoring) showed that the population stability index (PSI) is noisy on small samples: with $B$ bins, $n_{\text{ref}}$ reference rows and $n_{\text{cur}}$ current rows, it averages about $(B - 1)(1/n_{\text{ref}} + 1/n_{\text{cur}})$ even when **nothing has changed**. With a reference of 100 predictions, 100 recent ones and 10 bins, that noise floor is 0.18, uncomfortably close to the popular "0.25 means major shift" rule.
+
+This cell runs the daily checks on the deployed model's 2025-26 predictions three ways: the naive design (the season's first 100 predictions as the reference, 10 bins, a fixed 0.25 threshold), the same reference with a threshold from resampling, and a better design that uses the whole previous season as the reference, 5 bins, and a resampled threshold.
 
 ```python
 import numpy as np
 import pandas as pd
 
-log = pd.read_csv("data/poisson_predictions.csv", parse_dates=["Date"])     # the deployed model's predictions
-log = log[log["Season"] == "2024-25"].reset_index(drop=True)
+preds = pd.concat([pd.read_csv("data/poisson_predictions.csv", parse_dates=["Date"]),
+                   pd.read_csv("data/poisson_predictions_2025_26.csv", parse_dates=["Date"])], ignore_index=True)
+log = preds[preds["Season"] == "2025-26"].reset_index(drop=True)       # the deployed model's predictions
 odds = log[["AvgA", "AvgD", "AvgH"]].to_numpy()
 market = (1 / odds) / (1 / odds).sum(axis=1, keepdims=True)
 outcome = log["FTR"].map({"A": 0, "D": 1, "H": 2}).to_numpy()
@@ -100,48 +104,68 @@ model_loss = -np.log(log[["pA", "pD", "pH"]].to_numpy()[rows, outcome])
 market_loss = -np.log(market[rows, outcome])
 
 def psi(expected, actual, n_bins=10):
+    expected, actual = np.asarray(expected, dtype=float), np.asarray(actual, dtype=float)
     edges = np.quantile(expected, np.linspace(0, 1, n_bins + 1)[1:-1])
     e = np.clip(np.bincount(np.searchsorted(edges, expected, side="right"), minlength=n_bins) / len(expected), 1e-6, None)
     a = np.clip(np.bincount(np.searchsorted(edges, actual, side="right"), minlength=n_bins) / len(actual), 1e-6, None)
     return float(np.sum((a - e) * np.log(a / e)))
 
-def health(as_of, latest_result, gap_50, psi_value):
+def psi_threshold(reference, n_current, n_bins=10, n_sims=500, quantile=0.99, seed=0):
+    """The PSI that two samples drawn from the reference itself exceed only 1% of the time (Applied ML)."""
+    rng = np.random.default_rng(seed)
+    reference = np.asarray(reference, dtype=float)
+    sims = [psi(rng.choice(reference, len(reference)), rng.choice(reference, n_current), n_bins) for _ in range(n_sims)]
+    return float(np.quantile(sims, quantile))
+
+def health(as_of, latest_result, gap_50, psi_value, psi_limit):
     alerts = []
     if (as_of - latest_result).days > 9:
-        alerts.append("STALE DATA: no new results for over 9 days")
+        alerts.append("STALE DATA")
     if gap_50 > 0.08:
-        alerts.append(f"PERFORMANCE: 50-match log loss {gap_50:+.3f} worse than the market")
-    if psi_value > 0.25:
-        alerts.append(f"DRIFT: PSI {psi_value:.2f} on predicted home-win probability")
-    return alerts
+        alerts.append(f"PERFORMANCE {gap_50:+.3f}")
+    if psi_value > psi_limit:
+        alerts.append("DRIFT")
+    return alerts or "OK"
 
-reference = log.loc[:99, "pH"].to_numpy()                 # the first 100 predictions as the reference
-for check_date in pd.to_datetime(["2024-10-07", "2025-01-06", "2025-03-31", "2025-05-26"]):
-    seen = log[log["Date"] < check_date]
-    gap = (model_loss[seen.index] - market_loss[seen.index])[-50:].mean()
-    recent = seen["pH"].to_numpy()[-100:]
-    alerts = health(check_date, seen["Date"].max(), gap, psi(reference, recent))
-    print(f"{check_date.date()}: last result {seen['Date'].max().date()}, gap {gap:+.3f}, "
-          f"PSI {psi(reference, recent):.2f} -> {alerts or 'OK'}")
+designs = {
+    "A: first 100 predictions, 10 bins, fixed 0.25": (log.loc[:99, "pH"].to_numpy(), 10, None),
+    "B: same reference, threshold from resampling": (log.loc[:99, "pH"].to_numpy(), 10, "resample"),
+    "C: last season (380), 5 bins, from resampling": (preds.loc[preds["Season"] == "2024-25", "pH"].to_numpy(), 5, "resample"),
+}
+for name, (reference, n_bins, rule) in designs.items():
+    print(name)
+    for check_date in pd.to_datetime(["2025-12-01", "2026-01-05", "2026-04-27", "2026-05-25"]):
+        seen = log[log["Date"] < check_date]
+        gap = (model_loss[seen.index] - market_loss[seen.index])[-50:].mean()
+        recent = seen["pH"].to_numpy()[-100:]
+        limit = 0.25 if rule is None else psi_threshold(reference, len(recent), n_bins)
+        value = psi(reference, recent, n_bins)
+        print(f"  {check_date.date()}: gap {gap:+.3f}, PSI {value:.2f} (limit {limit:.2f}) "
+              f"-> {health(check_date, seen['Date'].max(), gap, value, limit)}")
+
+# Does design C still catch a real fault? From match 250, a pipeline bug swaps the home and away columns.
+reference, n_bins, _ = designs["C: last season (380), 5 bins, from resampling"]
+broken = log["pH"].to_numpy().copy()
+broken[250:] = log["pA"].to_numpy()[250:]
+recent = broken[180:280]                                    # the last 100 predictions at match 280
+print(f"\nbug at match 250, checked at match 280: PSI {psi(reference, recent, n_bins):.2f}, "
+      f"limit {psi_threshold(reference, len(recent), n_bins):.2f}")
 ```
 
-Two checks fire, for different reasons.
+Read the three designs in turn:
 
-- **May: stale data.** The season ended on 4 May. In the real system, the freshness check would be paused during the summer break.
-- **March: drift.** This is where an alert needs a person to look at it. The performance check is fine: over the last 50 matches the model has done *better* than the market. So the model isn't failing. What moved is the reference: the first 100 predictions had an average home-win probability of about 0.49, and recent ones about 0.45.
+- **A fires a drift alert in April** (PSI 0.29). With 100 rows a side and 10 bins, noise alone averages 0.18, so 0.29 is not surprising. Meanwhile the performance check is quiet: over the last 50 matches the model is only 0.011 worse than the market. Someone would be paged to investigate nothing.
+- **B keeps the same data but asks the right question**: how big does PSI get when both samples come from the reference itself? The answer for these sample sizes is a limit of about 0.5, so 0.29 is well within noise and nothing fires.
+- **C** is the design to deploy. A reference of 380 predictions (last season) instead of 100 and 5 bins instead of 10 cut the noise, so the resampled limit drops to about 0.18 and the PSI values sit far below it all season. It also exists on day one: design A's reference isn't complete until the 100th prediction, on 19 October, so it can't check the start of the season at all.
+- **All three report stale data in late May.** The season ended on 3 May. In the real system, the freshness check would be paused during the summer break.
 
-Try it: in the cell above, change the `reference` line to use the whole previous season, and run it again:
+And the last line is the check that matters: a quiet alert is only useful if it still fires on a real fault. When a pipeline bug swaps the home and away columns from match 250, design C's PSI reaches 0.29 against a limit of 0.18 by match 280, three rounds later, before a single affected result is known.
 
-```python static
-reference = pd.read_csv("data/poisson_predictions.csv").query("Season == '2023-24'")["pH"].to_numpy()
-```
+Three lessons from this:
 
-With that reference, the March PSI drops to about 0.09, but the October check now fires (0.55), because early-season predictions look different from a full season's. No reference is perfect, so choose one deliberately.
-
-Two lessons from this:
-
-- A drift alert is a reason to investigate, not proof of a problem. Check performance before acting.
-- Design checks so they're **quiet when things are fine**. An alert that fires every week gets ignored.
+- **Know the noise floor before you set a threshold.** Use the formula as a quick check, and a threshold from resampling the reference for the real alert. It accounts for the sample sizes and bins automatically.
+- **Prefer bigger windows and fewer bins** when samples are small, and a reference that represents normal operation (a full season), not one moment of it.
+- **A drift alert is a reason to look, not proof of a problem.** Check performance against the benchmark before acting, and design checks to be **quiet when things are fine**: an alert that fires every week gets ignored, and then it misses the real one.
 
 ## When to retrain
 
@@ -164,6 +188,8 @@ The pieces you've built across the course map straight onto the running system:
 | Blend and value-bet rules | Phase 6 | Batch prediction step; stored in the database |
 | Prediction API with logging | Phase 8, `backend/` | FastAPI service in Docker, on a hosting platform |
 | Champion/challenger and health checks | This lesson | Evaluation step and a daily monitoring job with alerts |
+| Quality gates, registry aliases, canary and rollback | [Shipping models safely](/learn/capstone/shipping-models-safely) | CI checks on every change; a release that can be undone in seconds |
+| Logs, metrics, traces and SLOs | [Observability](/learn/backend/observability) | Dashboards and alerts for the API itself |
 
 ## Practice
 
@@ -237,42 +263,78 @@ def test_rules():
 :::
 
 :::exercise ops-health Health checks
-Write `health_checks(status, max_days_stale=9, max_gap=0.08, max_psi=0.25)`. `status` is a dict with `"today"` and `"latest_result"` (`datetime.date` objects), `"gap_50"` (the 50-match log-loss gap versus the market) and `"psi"` (a dict of feature name to PSI). Return a list of alert strings, in this order: `"stale data"` if more than `max_days_stale` days separate the two dates; `"performance"` if `gap_50 > max_gap`; then `"drift: <name>"` for each feature with PSI above `max_psi`, sorted by name. Return an empty list when everything is healthy.
+Write `health_checks(status, max_days_stale=9, max_gap=0.08, min_rows=50)`. `status` is a dict with:
+
+- `"today"` and `"latest_result"`: `datetime.date` objects
+- `"gap_50"`: the 50-match log-loss gap versus the market
+- `"psi"`: a dict of feature name to PSI
+- `"psi_limit"`: a dict of feature name to that feature's alert limit, worked out by resampling the reference as in the lesson
+- `"n_current"`: how many rows the current drift window holds
+
+Return a list of alert strings, in this order: `"stale data"` if more than `max_days_stale` days separate the two dates; `"performance"` if `gap_50 > max_gap`; then, **only if** `n_current` is at least `min_rows`, `"drift: <name>"` for each feature whose PSI is above its own limit, sorted by name. (Below `min_rows`, PSI is mostly noise, so the check says nothing rather than something wrong.) Return an empty list when everything is healthy.
 
 @@starter
-def health_checks(status, max_days_stale=9, max_gap=0.08, max_psi=0.25):
-    return []
+def health_checks(status, max_days_stale=9, max_gap=0.08, min_rows=50):
+    alerts = []
+    for name, value in status["psi"].items():
+        if value > 0.25:
+            alerts.append(f"drift: {name}")
+    return alerts
 
 @@solution
-def health_checks(status, max_days_stale=9, max_gap=0.08, max_psi=0.25):
+def health_checks(status, max_days_stale=9, max_gap=0.08, min_rows=50):
     alerts = []
     if (status["today"] - status["latest_result"]).days > max_days_stale:
         alerts.append("stale data")
     if status["gap_50"] > max_gap:
         alerts.append("performance")
-    for name in sorted(status["psi"]):
-        if status["psi"][name] > max_psi:
-            alerts.append(f"drift: {name}")
+    if status["n_current"] >= min_rows:
+        for name in sorted(status["psi"]):
+            if status["psi"][name] > status["psi_limit"][name]:
+                alerts.append(f"drift: {name}")
     return alerts
 
 @@tests
 from datetime import date
 
+def status(**changes):
+    s = {"today": date(2026, 1, 10), "latest_result": date(2026, 1, 5), "gap_50": 0.01,
+         "psi": {"pH": 0.05, "LamH": 0.12}, "psi_limit": {"pH": 0.18, "LamH": 0.18}, "n_current": 100}
+    return {**s, **changes}
+
 def test_healthy():
     """Quiet when everything is fine"""
-    s = {"today": date(2025, 1, 10), "latest_result": date(2025, 1, 5), "gap_50": 0.01, "psi": {"pH": 0.05, "LamH": 0.12}}
+    assert health_checks(status()) == []
+
+def test_noise_is_not_drift():
+    """A PSI of 0.29 is not an alert when noise alone reaches 0.52 at these sample sizes"""
+    s = status(psi={"pH": 0.29}, psi_limit={"pH": 0.52})
     assert health_checks(s) == []
+
+def test_each_feature_has_its_own_limit():
+    """The same PSI can be an alert for one feature and noise for another"""
+    s = status(psi={"pH": 0.3, "LamA": 0.3}, psi_limit={"pH": 0.18, "LamA": 0.45})
+    assert health_checks(s) == ["drift: pH"]
 
 def test_all_alerts():
-    """Each problem is reported, in order"""
-    s = {"today": date(2025, 2, 1), "latest_result": date(2025, 1, 5), "gap_50": 0.12,
-         "psi": {"pH": 0.4, "LamA": 0.31, "LamH": 0.05}}
+    """Each problem is reported, in order, features sorted by name"""
+    s = status(today=date(2026, 2, 1), gap_50=0.12, psi={"pH": 0.4, "LamA": 0.31, "LamH": 0.05},
+               psi_limit={"pH": 0.18, "LamA": 0.18, "LamH": 0.18})
     assert health_checks(s) == ["stale data", "performance", "drift: LamA", "drift: pH"]
 
+def test_too_few_rows():
+    """Below min_rows the drift check stays silent, but the other checks still run"""
+    s = status(gap_50=0.12, psi={"pH": 0.9}, psi_limit={"pH": 0.18}, n_current=30)
+    assert health_checks(s) == ["performance"]
+    assert health_checks(s, min_rows=20) == ["performance", "drift: pH"]
+
 def test_thresholds_are_exclusive():
-    """Exactly at the threshold is still healthy"""
-    s = {"today": date(2025, 1, 14), "latest_result": date(2025, 1, 5), "gap_50": 0.08, "psi": {"pH": 0.25}}
+    """Exactly at a threshold is still healthy"""
+    s = status(today=date(2026, 1, 14), gap_50=0.08, psi={"pH": 0.18}, psi_limit={"pH": 0.18}, n_current=50)
     assert health_checks(s) == []
+
+@@hint
+Check the dates and the gap first. Then wrap the drift loop in `if status["n_current"] >= min_rows:` and compare each feature's PSI with `status["psi_limit"][name]`.
 :::
 
 :::quiz ops-quiz Quick check
@@ -282,11 +344,17 @@ def test_thresholds_are_exclusive():
 - [ ] It makes both models more accurate
 > Both models face the same upsets, so their difference isolates the change.
 
-? A challenger's log loss is 0.002 lower, with a 95% interval for the difference of −0.0105 to +0.0065. What should you do?
+? A challenger's log loss is 0.005 lower, 90% of bootstrap resamples favour it, and the 95% interval for the difference is −0.0133 to +0.0029. What should you do?
 - [x] Keep the champion and gather more evidence, for example in shadow mode
-- [ ] Promote it: lower is better
+- [ ] Promote it: 90% is a strong majority
 - [ ] Delete the challenger
-> The interval includes zero; "slightly better" is often luck.
+> The interval includes zero; "probably slightly better" over one season is often luck. Decide the bar in advance and wait until the evidence clears it.
+
+? A drift check compares the last 100 predictions with a 100-prediction reference using 10 bins, and reports PSI 0.29 against a fixed limit of 0.25. Performance against the market is normal. What's the best response?
+- [x] Treat it as probably noise: with samples this small, PSI averages about 0.18 with no drift at all, so set the limit by resampling the reference and use bigger windows or fewer bins
+- [ ] Retrain the model immediately
+- [ ] Roll back to the previous model
+> Know the noise floor, roughly (bins − 1)(1/n_ref + 1/n_cur), before you read a drift statistic.
 
 ? Your daily checks send five alerts every week, and most are false alarms. What's the risk?
 - [x] People learn to ignore alerts, and miss the real one
