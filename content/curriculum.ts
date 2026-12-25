@@ -1567,7 +1567,7 @@ export const electives: ElectiveMeta[] = [
       },
       {
         title: "Jupiter developer docs",
-        url: "https://dev.jup.ag/",
+        url: "https://developers.jup.ag/",
         type: "docs",
         free: true,
         note: "Solana's main swap aggregator: quotes, routes and swap transactions over a simple HTTP API.",
@@ -1594,8 +1594,8 @@ export const electives: ElectiveMeta[] = [
         note: "Live pools, prices and trades for new tokens. Good for watching what the lessons simulate.",
       },
       {
-        title: "FCA: cryptoassets",
-        url: "https://www.fca.org.uk/consumers/cryptoassets",
+        title: "FCA InvestSmart: Crypto, the basics",
+        url: "https://www.fca.org.uk/investsmart/crypto-basics",
         type: "article",
         free: true,
         note: "A regulator's plain-English warning: crypto is high risk, largely unprotected, and full of scams.",

@@ -16,7 +16,7 @@ A backtest answers one question: *if I had run this bot in the past, what would 
 
 ## A full backtest
 
-The strategy combines the pieces built so far: buy 0.1 SOL of every launch whose rug risk, from the model in [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier), is below 0.3; sell on a 50% trailing stop, a 3× target, or after two hours. It runs on the 2,000 launches **after** the model's training period, once with no costs and instant fills, and once with a one-minute delay, a 30 SOL pool, a 0.25% fee and 0.002 SOL per transaction.
+The strategy combines the pieces built so far: buy 0.1 SOL of every launch whose rug risk, from the model in [A rug-pull classifier](/electives/meme-coin-trading/rug-pull-classifier), is below 0.3; sell on a 50% trailing stop, a 3× target, or after two hours. It runs on the 2,000 launches **after** the model's training period, once with no costs and instant fills, and once with a one-minute delay, a pool holding 30 SOL at the launch price (its reserve shrinks as the price falls, as a constant-product pool's does), a 0.25% fee and 0.002 SOL per transaction.
 
 ```rust
 /// A tiny deterministic random generator (xorshift), so we need no crates.
@@ -133,9 +133,15 @@ fn rug_risk(x: &[f64; 5]) -> f64 {
 /// How fills are modelled.
 struct Costs {
     delay: usize,  // minutes between deciding and the transaction landing
-    pool_sol: f64, // the pool's SOL reserve, for price impact
+    pool_sol: f64, // the pool's SOL reserve at the launch price, for price impact
     fee: f64,      // pool fee each way
     per_tx: f64,   // network and priority fees per transaction, in SOL
+}
+
+/// The pool's SOL reserve when the price is `price` times the launch price. In a constant-product pool
+/// that nobody adds liquidity to or withdraws it from, x = sqrt(k * price): the reserve shrinks as the price falls.
+fn pool_at(costs: &Costs, price: f64) -> f64 {
+    costs.pool_sol * price.sqrt()
 }
 
 const FREE: Costs = Costs { delay: 0, pool_sol: f64::INFINITY, fee: 0.0, per_tx: 0.0 };
@@ -145,9 +151,8 @@ const REAL: Costs = Costs { delay: 1, pool_sol: 30.0, fee: 0.0025, per_tx: 0.002
 fn trade(launch: &Launch, stake: f64, costs: &Costs) -> f64 {
     let prices = &launch.prices;
     let entry_minute = costs.delay;
-    // Constant-product price impact: a buy of s SOL into a pool of x SOL pays about (1 + s/x) times spot.
-    let impact = 1.0 + stake / costs.pool_sol;
-    let entry = prices[entry_minute] * impact;
+    // Constant-product price impact: a trade worth v SOL against a reserve of x SOL fills (1 + v/x) times worse than spot.
+    let entry = prices[entry_minute] * (1.0 + stake / pool_at(costs, prices[entry_minute]));
     let tokens = (stake - costs.per_tx) * (1.0 - costs.fee) / entry;
     let mut high = prices[entry_minute];
     let mut exit_minute = prices.len() - 1;
@@ -159,7 +164,9 @@ fn trade(launch: &Launch, stake: f64, costs: &Costs) -> f64 {
             break;
         }
     }
-    let proceeds = tokens * prices[exit_minute] / impact * (1.0 - costs.fee) - costs.per_tx;
+    // The sale pays impact against the pool as it is at the exit, which is thinner if the price has fallen.
+    let value = tokens * prices[exit_minute] * (1.0 - costs.fee);
+    let proceeds = value / (1.0 + value / pool_at(costs, prices[exit_minute])) - costs.per_tx;
     proceeds - stake
 }
 
@@ -204,6 +211,14 @@ fn main() {
     report("only tokens still listed", &listed, stake);
     let rugs = picks.iter().filter(|t| t.launch.fate == Fate::Rug).count();
     println!("{rugs} rugs got past the filter");
+
+    // The pool size is a guess, so check how much the answer depends on it.
+    for pool_sol in [30.0, 10.0, 3.0] {
+        let costs = Costs { pool_sol, ..REAL };
+        let pnls: Vec<f64> = picks.iter().map(|t| trade(&t.launch, stake, &costs)).collect();
+        let per_trade = pnls.iter().sum::<f64>() / (pnls.len() as f64 * stake);
+        println!("pool of {pool_sol:>2} SOL at launch: {:+.1}% per trade", per_trade * 100.0);
+    }
 }
 ```
 
@@ -215,14 +230,25 @@ Three backtests of the same strategy on the same market:
 
 Look at the "without the best 10 trades" figures too. Even in the biased backtest, ten trades out of 51 account for about half of the profit. In a heavy-tailed market, a strategy's record can rest on a few lucky trades, which is why the next step is a **luck test**.
 
+### What the cost model leaves out
+
+The pool size is a guess, and the last three lines show how much it matters: the same strategy loses 8.1% per trade with 30 SOL in the pool at launch, 9.5% with 10 SOL and 13.9% with 3 SOL. Paper trading ([Going live safely](/electives/meme-coin-trading/going-live-safely)) is how you replace the guess with the pools your bot would really trade.
+
+`pool_at` lets the reserve shrink as sellers push the price down. Notice what that does to a small position: a fall in price shrinks the reserve by the square root of the fall, but shrinks your position by the whole fall, so the *percentage* cost of selling it goes down, not up. Two things make real exits worse than this model, and neither is in it:
+
+- **A rug withdraws the liquidity.** The pool is then nearly empty. The simulator's 99% price drop stands in for that; it isn't a model of what's left to sell into.
+- **Everyone sells at once.** In a crash, your sale competes with every other holder's for the same blocks. Many transactions fail (and still pay their fees) or land later at a worse price. The one-minute delay is only a crude allowance for this.
+
+Count both as reasons the real result would be worse than the backtest, never better.
+
 ## Profit or luck?
 
-In Phase 6 you asked whether a betting record could be luck. The same tool works here: the **bootstrap**. Resample the trades with replacement many times, recompute the average each time, and see how often it's positive. If the strategy's real average is positive but resampling often makes it negative, the record isn't evidence of an edge.
+In [Value betting and backtesting](/learn/applied-ml/value-betting-and-backtesting) (Phase 6) you asked whether a betting record could be luck. The same tool works here: the **bootstrap**. Resample the trades with replacement many times, recompute the average each time, and see how often it's positive. If the strategy's real average is positive but resampling often makes it negative, the record isn't evidence of an edge.
 
 The exercise below builds it. Run it on any backtest before believing it, and remember it can only tell you about *luck*. A biased dataset passes the luck test easily; only the checklist at the top of the lesson protects you from that.
 
 :::warning Overfitting to the backtest
-Every time you change a parameter (the risk cut-off, the stop, the target) and rerun the backtest, you use up some of its honesty. Try enough combinations and one will look good by chance, the parameter-search trap from Phase 6. Keep a final block of launches that you **never** test on until you've frozen the strategy, and run it once.
+Every time you change a parameter (the risk cut-off, the stop, the target) and rerun the backtest, you use up some of its honesty. Try enough combinations and one will look good by chance, the parameter-search trap from [Forex and trading strategies](/learn/applied-ml/forex-and-trading). Keep a final block of launches that you **never** test on until you've frozen the strategy, and run it once.
 :::
 
 ## Practice

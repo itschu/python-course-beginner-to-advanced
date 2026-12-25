@@ -1,6 +1,6 @@
 ---
 title: Reading on-chain risk signals
-summary: Turn what's public on the chain into numbers a bot can use, parse a holder snapshot safely, measure concentration with top-holder share and the Herfindahl index, and encode a red-flag checklist with Rust types.
+summary: Turn what's public on the chain into numbers a bot can use, check a mint for Token-2022 powers over holders, parse a holder snapshot safely, measure concentration with top-holder share and the Herfindahl index, and encode a red-flag checklist with Rust types.
 minutes: 50
 kind: lesson
 language: rust
@@ -14,12 +14,29 @@ A blockchain is public. Before you buy a token, anyone can see who holds it, wha
 | --- | --- | --- |
 | Mint authority | The token's mint account | If it isn't revoked, someone can create unlimited new tokens and sell them |
 | Freeze authority | The token's mint account | If it isn't revoked, someone can freeze your token account so you can't sell |
+| Token program and extensions | Which program owns the mint, and the extensions in its account data | A Token-2022 mint can carry extensions that let someone take, block or tax every holder's tokens (below) |
 | Liquidity burned or locked | The pool's LP tokens | If the creator still holds them, they can withdraw the pool's SOL (a rug pull) |
 | Top-holder share | All token accounts | A few large wallets can dump on everyone else |
 | Creator's share and history | The creator's wallet and its past launches | Serial launchers often rug again |
 | Early trading | Transactions in the first minutes | Many buys from freshly funded wallets suggests insiders splitting their position |
 
-Mint and freeze authorities are a yes/no field each, which is the easy part. Concentration takes some arithmetic.
+Mint and freeze authorities are a yes/no field each, which is the easy part, but they aren't the only powers a mint can hold, and many hand-written checklists stop there. Concentration takes some arithmetic, after that.
+
+## Token-2022: powers the mint and freeze checks miss
+
+Solana has two token programs. The original **Token** program gives a mint only the two authorities above. The newer **Token-2022** program (Solana's docs call it Token Extensions) lets a mint switch on **extensions**, most of which must be chosen when the mint is created. Many are harmless, such as on-chain metadata. Several give someone a power over every holder that the mint and freeze checks never see, so a token can have both authorities revoked and its liquidity burned and still be taken from you:
+
+| Extension | What it lets someone do |
+| --- | --- |
+| Permanent delegate | Transfer or burn tokens from *any* holder's account, without that holder's signature. Your tokens can be moved out of your wallet. |
+| Transfer fee | Charge a fee on every transfer, your sale into the pool included, of up to 100% (10,000 basis points) with a per-transfer maximum. If the mint keeps a fee authority, it can raise the fee later; a new fee takes effect two epochs after it's set (an epoch lasts about two days). |
+| Transfer hook | Run a program of the mint's choosing on every transfer. That program can make a transfer fail, for example every sale, and the hook's authority can swap in a different program later. |
+| Pausable | Pause every transfer, mint and burn of the token at once. While it's paused, nobody can sell. |
+| Default account state: frozen | Every new token account starts frozen, and only the freeze authority can thaw it, so the issuer decides who may hold or trade the token at all. If the freeze authority is later revoked, new accounts can never be thawed: the token passes the freeze check and still can't be traded. |
+
+Other extensions change what you can *measure* rather than what you can keep. Confidential transfers hide balances, so the concentration measures below can't be computed, and the interest-bearing and scaled-UI-amount extensions change the balance a wallet displays without moving any tokens, so always work from raw amounts.
+
+The list has grown over time, and it will grow again. So a bot shouldn't look for known bad extensions: it should keep an **allow-list**. Read which program owns the mint and every extension it carries; extensions you've checked and accept pass, and anything else, including an extension you've never heard of, rules the token out.
 
 ## Parsing a holder snapshot
 
@@ -73,7 +90,7 @@ fn main() {
 }
 ```
 
-`filter_map` with `?` inside the closure quietly skips lines that don't parse. That's convenient for a demo, but a bot should *know* when its data is bad. In the exercise you'll return a proper error instead.
+`filter_map` with `?` inside the closure quietly skips lines that don't parse. That's convenient for a demo, but a bot should *know* when its data is bad. In the exercise you'll return a proper error instead, an enum the caller can match on, as in [Designing errors](/learn/professional-rust/designing-errors).
 
 ## Measuring concentration
 
@@ -91,13 +108,31 @@ Look at the five wallets after the creator: about 5% of the supply each, nearly 
 
 ## A red-flag checklist with types
 
-Rust's types make a checklist hard to get wrong. Each flag is an enum variant, so a `match` must handle every one, and adding a flag later makes the compiler point at every place that needs updating:
+Rust's types make a checklist hard to get wrong. Each flag is an enum variant, so a `match` must handle every one, and adding a flag later makes the compiler point at every place that needs updating. (That's exactly what happened when the Token-2022 flags were added to this enum: `is_dealbreaker` stopped compiling until each new flag had a decision.) A flag can carry data, too, so the transfer-fee flag keeps the fee and whether it can change:
 
 ```rust
+/// The Token-2022 extensions the bot's parser reports for a mint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Extension {
+    Metadata,
+    PermanentDelegate,
+    TransferFee { bps: u16, adjustable: bool },
+    TransferHook,
+    Pausable,
+    DefaultFrozen,
+    Unknown(u16), // an extension type number the bot doesn't recognise
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RedFlag {
     MintNotRevoked,
     FreezeNotRevoked,
+    PermanentDelegate,
+    TransferFee { bps: u16, adjustable: bool },
+    TransferHook,
+    Pausable,
+    DefaultFrozen,
+    UnknownExtension(u16),
     LiquidityUnlocked,
     ConcentratedHolders,
     SerialCreator,
@@ -106,6 +141,7 @@ enum RedFlag {
 struct TokenFacts {
     mint_revoked: bool,
     freeze_revoked: bool,
+    extensions: Vec<Extension>,
     liquidity_locked: bool,
     top10_share: f64,
     creator_prior_rugs: u32,
@@ -119,6 +155,18 @@ impl TokenFacts {
         }
         if !self.freeze_revoked {
             flags.push(RedFlag::FreezeNotRevoked);
+        }
+        for &extension in &self.extensions {
+            flags.push(match extension {
+                Extension::Metadata => continue, // checked, and it can't touch balances
+                Extension::PermanentDelegate => RedFlag::PermanentDelegate,
+                Extension::TransferFee { bps: 0, adjustable: false } => continue,
+                Extension::TransferFee { bps, adjustable } => RedFlag::TransferFee { bps, adjustable },
+                Extension::TransferHook => RedFlag::TransferHook,
+                Extension::Pausable => RedFlag::Pausable,
+                Extension::DefaultFrozen => RedFlag::DefaultFrozen,
+                Extension::Unknown(id) => RedFlag::UnknownExtension(id),
+            });
         }
         if !self.liquidity_locked {
             flags.push(RedFlag::LiquidityUnlocked);
@@ -136,30 +184,54 @@ impl TokenFacts {
 /// Some flags rule a token out on their own; others only add up.
 fn is_dealbreaker(flag: RedFlag) -> bool {
     match flag {
-        RedFlag::MintNotRevoked | RedFlag::FreezeNotRevoked | RedFlag::LiquidityUnlocked => true,
+        RedFlag::MintNotRevoked
+        | RedFlag::FreezeNotRevoked
+        | RedFlag::PermanentDelegate
+        | RedFlag::TransferHook
+        | RedFlag::Pausable
+        | RedFlag::DefaultFrozen
+        | RedFlag::UnknownExtension(_)
+        | RedFlag::LiquidityUnlocked => true,
+        // A fee that can be raised later is a dealbreaker; a fixed one is a cost, unless it's large.
+        RedFlag::TransferFee { bps, adjustable } => adjustable || bps > 100,
         RedFlag::ConcentratedHolders | RedFlag::SerialCreator => false,
     }
 }
 
 fn main() {
-    let token = TokenFacts {
+    // Every token below has its mint and freeze authorities revoked and its liquidity locked.
+    let token = |extensions: Vec<Extension>, top10_share: f64, creator_prior_rugs: u32| TokenFacts {
         mint_revoked: true,
         freeze_revoked: true,
+        extensions,
         liquidity_locked: true,
-        top10_share: 0.42,
-        creator_prior_rugs: 2,
+        top10_share,
+        creator_prior_rugs,
     };
-    let flags = token.red_flags();
-    println!("flags: {flags:?}");
-    let blocked = flags.iter().any(|&f| is_dealbreaker(f));
-    println!("dealbreaker: {blocked}; total flags: {}", flags.len());
+    let tokens = [
+        ("concentrated, serial creator", token(vec![Extension::Metadata], 0.42, 2)),
+        ("permanent delegate", token(vec![Extension::Metadata, Extension::PermanentDelegate], 0.18, 0)),
+        ("fixed 1% transfer fee", token(vec![Extension::TransferFee { bps: 100, adjustable: false }], 0.20, 0)),
+        ("fee that can be raised", token(vec![Extension::TransferFee { bps: 0, adjustable: true }], 0.20, 0)),
+        (
+            "hook, pause, default-frozen, unknown",
+            token(vec![Extension::TransferHook, Extension::Pausable, Extension::DefaultFrozen, Extension::Unknown(31)], 0.20, 0),
+        ),
+    ];
+    for (name, facts) in &tokens {
+        let flags = facts.red_flags();
+        let blocked = flags.iter().any(|&f| is_dealbreaker(f));
+        println!("{name:<37} dealbreaker: {blocked:<5} flags: {flags:?}");
+    }
 }
 ```
 
-This token passes the hard checks but is concentrated and comes from a creator with two previous rugs. Is that enough to skip it? A hand-written threshold is a guess. The next lesson replaces the guess with a model trained on labelled launches, and measures how good the guess was.
+The first token passes every hard check but is concentrated and comes from a creator with two previous rugs. Is that enough to skip it? A hand-written threshold is a guess. The next lesson replaces the guess with a model trained on labelled launches, and measures how good the guess was.
+
+The rest show why the extension check comes first. The permanent-delegate token would score well on everything else: authorities revoked, liquidity locked, holders spread out. A model trained on concentration and creator history would happily let it through. A fixed 1% transfer fee is a cost to put into the backtest, not a reason to skip (this code rules out fixed fees above 1%); a fee that can be raised later is a dealbreaker even while it's 0. And the unknown extension (type 31, which the program doesn't define today) is blocked because the bot hasn't checked it, which is how an allow-list should fail.
 
 :::tip Getting these facts for real
-On Solana, a token's mint and freeze authorities are fields of its mint account, and holder balances come from its token accounts (RPC methods such as `getTokenLargestAccounts`). Indexing services and token-checking sites compute much of this for you. Treat third-party risk scores as one more signal, not a verdict: they're wrong sometimes too, and scammers test against them.
+On Solana, a token's mint and freeze authorities are fields of its mint account, and holder balances come from its token accounts (RPC methods such as `getTokenLargestAccounts`). The mint account's owner tells you which token program it belongs to. For a Token-2022 mint, the extensions follow the base mint data, and the program's Rust interface crate (`spl-token-2022-interface`) can parse them: `StateWithExtensions::<Mint>::unpack(&data)` and then `get_extension_types()`. The extension table above was checked against the Token-2022 program's source (the `solana-program/token-2022` repository) in December 2026; the [Token Extensions docs](https://solana.com/docs/tokens/extensions) describe each one. Indexing services and token-checking sites compute much of this for you. Treat third-party risk scores as one more signal, not a verdict: they're wrong sometimes too, and scammers test against them.
 :::
 
 ## Practice
@@ -333,4 +405,10 @@ Sort a copy in descending order with `sort_unstable_by(|a, b| b.cmp(a))`, then `
 - [x] One person can split their tokens across many wallets for free
 - [ ] Because the pool is excluded
 > Linking wallets, for example by where their SOL came from, is how analysts find the real holders.
+
+? A Token-2022 token has its mint and freeze authorities revoked and its liquidity burned. Its mint also has a permanent delegate. Should the bot buy it?
+- [ ] Yes: the three classic checks all pass
+- [ ] Only if the top-10 share is low
+- [x] No: the permanent delegate can transfer or burn tokens from any holder's account, whatever the other checks say
+> Passing the classic checks says nothing about extensions. Check every extension the mint carries against an allow-list.
 :::

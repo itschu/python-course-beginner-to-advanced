@@ -516,7 +516,7 @@ In a real market, the same rule meets problems the simulator doesn't have:
 
 - **You aren't alone.** Momentum is the most obvious signal there is. Many bots buy rising tokens; the rise you see is partly them, and they're faster than you.
 - **Pump-and-dumps are adversarial.** Organisers sell into exactly the buyers this rule produces, and they choose when, so the dump comes as soon as momentum buyers arrive.
-- **The costs are guesses.** The 1-minute delay, the 30 SOL pool and the per-transaction fee are assumptions. Paper trading measures the real ones.
+- **The costs are guesses.** The 1-minute delay, the 30 SOL pool and the per-transaction fee are assumptions. This project's `trade` also keeps the pool at 30 SOL for the whole trade, simpler than the shrinking pool in [Backtesting honestly](/electives/meme-coin-trading/backtesting-honestly), which showed that the pool's size matters far more: the same strategy there lost 8.1% per trade with a 30 SOL pool and 13.9% with a 3 SOL one. Neither model includes a pool drained by a rug, or a crowd of sellers competing for the same blocks, and both make real exits worse. Paper trading measures the real costs.
 
 **A simulator can only tell you what you put into it.** It's the right tool for testing that your code is correct and your evaluation is honest, which is what this project does. Whether a strategy works in the real market is a question only the real market can answer, through weeks of live paper trading ([Going live safely](/electives/meme-coin-trading/going-live-safely)).
 
@@ -535,4 +535,4 @@ Write a short `README.md` for your bot, as you did for your models in earlier ph
 - **Paper trade it live.** Connect a real feed ([Going live safely](/electives/meme-coin-trading/going-live-safely)), keep the paper executor, and log real quotes next to your simulated fills.
 - **Make the simulator less friendly.** Add competing momentum bots that buy before you, or pump-and-dumps that end as soon as buying accelerates, and see whether the edge survives.
 - **Size positions from the pool.** Replace the fixed 0.1 SOL with `max_buy_for_impact` from [How meme coins trade](/electives/meme-coin-trading/how-meme-coins-trade).
-- **Async.** Rewrite the event loop from [Designing the bot](/electives/meme-coin-trading/designing-the-bot) on `tokio` with one task per feed and a channel into the engine.
+- **Async.** Rewrite the event loop from [Designing the bot](/electives/meme-coin-trading/designing-the-bot) on `tokio` with one task per feed and a channel into the engine, using the patterns from [Tokio in practice](/learn/professional-rust/tokio-in-practice): an `mpsc` channel, `select!` with a shutdown signal, and a timeout on every network call.

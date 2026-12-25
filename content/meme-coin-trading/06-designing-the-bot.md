@@ -24,7 +24,7 @@ Most trading bots that lose money in surprising ways do it through **plumbing**,
 
 ## A complete paper-trading loop
 
-This one runs on five scripted tokens. A separate thread plays the market feed and sends events through a **channel** (`std::sync::mpsc`), the same pattern you used in Phase 11. In a live bot, that thread would be reading from a WebSocket.
+This one runs on five scripted tokens. A separate thread plays the market feed and sends events through a **channel** (`std::sync::mpsc`), the same pattern you used in [Fearless concurrency](/learn/professional-rust/concurrency) (Phase 11). In a live bot, that thread would be a Tokio task reading from a WebSocket and sending into a `tokio::sync::mpsc` channel, as in [Tokio in practice](/learn/professional-rust/tokio-in-practice). The engine keeps its shape: `while let Some(event) = rx.recv().await` instead of `for event in rx`.
 
 ```rust
 use std::collections::HashMap;
