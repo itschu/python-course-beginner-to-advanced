@@ -32,7 +32,7 @@ Python's asyncio has a built-in executor, the event loop. Rust's standard librar
 | --- | --- | --- |
 | [Tokio](https://tokio.rs/) | servers, desktops | web services (`axum`), databases, networking |
 | [Embassy](https://embassy.dev/) | microcontrollers | firmware: GPIO, sensors, radios, USB (Phase 13) |
-| smol, async-std | general purpose | smaller alternatives to Tokio |
+| smol | general purpose | a small, modular alternative to Tokio |
 
 ## The Future trait
 
@@ -136,7 +136,7 @@ async fn main() {
 }
 ```
 
-`#[tokio::main]` sets up the executor and runs `main` on it. `tokio::spawn` runs tasks concurrently across a pool of threads. Phase 12 uses this to serve a model, like FastAPI did in Phase 8.
+`#[tokio::main]` sets up the executor and runs `main` on it. `tokio::spawn` runs tasks concurrently across a pool of threads. [Tokio in practice](/learn/professional-rust/tokio-in-practice) teaches it properly, with runnable code, and [Web services with axum and sqlx](/learn/professional-rust/web-services-with-axum-and-sqlx) builds a full service on it. (You may meet async-std in older code and tutorials: it has been discontinued, and its maintainers recommend smol instead.)
 
 ## Embassy in practice
 
@@ -154,7 +154,7 @@ async fn blink(mut led: Output<'static>) {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
-    spawner.spawn(blink(Output::new(p.PIN_25, Level::Low))).unwrap();
+    spawner.spawn(blink(Output::new(p.PIN_25, Level::Low)).unwrap());   // embassy-executor 0.10
     let mut button = Input::new(p.PIN_14, Pull::Up);
     loop {
         button.wait_for_falling_edge().await;    // woken by a GPIO interrupt
@@ -163,13 +163,13 @@ async fn main(spawner: Spawner) {
 }
 ```
 
-You'll build exactly this in Phase 13.
+This is written for embassy-executor 0.10, embassy-rp 0.10 and embassy-time 0.5. Since embassy-executor 0.10, calling the task function returns a `Result` (an error if the task's pool is full), so the `unwrap()` goes on `blink(...)`, and `spawn` itself returns nothing; older examples put it after `spawn(...)`. You'll build this in [Async firmware with Embassy](/learn/embedded-systems/async-firmware-with-embassy).
 
 ## Common async pitfalls
 
 - **Blocking inside async code.** `std::thread::sleep` or a long computation inside an async task freezes every other task on that thread. Use the runtime's timer (`tokio::time::sleep`, `embassy_time::Timer`), and move heavy work to `tokio::task::spawn_blocking` or a thread.
 - **Forgetting to await.** A future that's never awaited never runs (the compiler warns you).
-- **Holding a `std::sync::Mutex` guard across an `.await`.** Use the runtime's async mutex instead.
+- **Holding a `std::sync::Mutex` guard across an `.await`.** It can deadlock, and in a spawned Tokio task it won't compile (the guard isn't `Send`). The fix is usually *not* the async mutex: first shrink the critical section so the guard is dropped before the `.await` (Tokio's documentation says the standard mutex is "ok and often preferred" for plain data); if the work really involves I/O, give the data to one task and send it messages; use `tokio::sync::Mutex` only when you must hold the lock across an `.await`. [Tokio in practice](/learn/professional-rust/tokio-in-practice) shows all three.
 
 ## Practice
 
@@ -333,3 +333,7 @@ In `poll`: if `self.remaining == 0` return `Poll::Ready(self.label.clone())`. Ot
 - [ ] It doesn't compile
 > Use `tokio::time::sleep(...).await` instead.
 :::
+
+## What's next
+
+You've seen what a future is and why an executor is needed. [Tokio in practice](/learn/professional-rust/tokio-in-practice) uses the most common executor for real work: tasks, timeouts, cancellation, channels, shutdown and testing.

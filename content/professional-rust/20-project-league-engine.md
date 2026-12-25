@@ -576,5 +576,8 @@ On your machine, turn this into a real crate:
 
 1. `cargo new --lib league` and put each step in its own module (`parse.rs`, `table.rs`, `ratings.rs`).
 2. Add a `src/main.rs` that reads `data/matches.csv` (download it from this course's repository) with `std::fs::read_to_string`, prints the table, and prints the top 5 by Elo.
-3. Add `#[derive(serde::Deserialize)]` and the `csv` crate to replace the hand-written parser, and compare.
-4. Time it on 100,000 matches with `--release`, then write the same in pandas and compare.
+3. Add `#[derive(serde::Deserialize)]` and the `csv` crate to replace the hand-written parser, as in [Serde and data formats](/learn/professional-rust/serde-and-data-formats), and compare.
+4. Give `ParseError` `Display` and `std::error::Error` implementations with `thiserror`, as in [Designing errors](/learn/professional-rust/designing-errors), and let `main` return `anyhow::Result<()>`.
+5. Time it on 100,000 matches with a criterion benchmark (see [Performance and profiling](/learn/professional-rust/performance-and-profiling)), then write the same in pandas and compare.
+
+The next project, [a network key-value store](/learn/professional-rust/project-network-key-value-store), is a service rather than a library.

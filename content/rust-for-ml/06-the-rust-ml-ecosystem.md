@@ -8,6 +8,10 @@ language: rust
 
 Writing matrix code by hand taught you what happens underneath. For real work, use the libraries. These examples need crates from crates.io, so they're shown rather than run here; try them in a Cargo project on your machine (`cargo add ndarray`, and so on).
 
+:::note Versions
+This ecosystem moves fast, and APIs change between versions. The function names in these snippets were checked in December 2026 against the source of **ndarray 0.17, polars 0.55, linfa 0.9, candle-core 0.11 and burn 0.22**; they weren't all compiled. Pin the versions you use (`ndarray = "0.17"`), and when a snippet from a blog post doesn't compile, check its date first.
+:::
+
 | Python | Rust | What it's for |
 | --- | --- | --- |
 | NumPy | [`ndarray`](https://docs.rs/ndarray) (also `nalgebra` for fixed-size linear algebra) | N-dimensional arrays |
@@ -117,21 +121,22 @@ fn main() -> candle_core::Result<()> {
 
 ## Burn: train anywhere, run anywhere
 
-Burn is a full deep learning framework: define models, train with automatic differentiation, and pick a **backend** at compile time: CPU (ndarray), GPU via WGPU (Vulkan, Metal, DirectX, even WebGPU in a browser), CUDA, or libtorch. Its `no_std` support means a model trained with Burn can be compiled into **microcontroller firmware**:
+Burn is a full deep learning framework: define models, train with automatic differentiation, and run on CUDA, Metal, Vulkan or WebGPU through its CubeCL backends, on the CPU, or in WebAssembly. Its pure-Rust CPU backend (`flex`) also builds without the standard library (`no_std`), so a small model can be compiled into **microcontroller firmware**:
 
 ```rust static
-use burn::prelude::*;
+// burn = { version = "0.22", features = ["flex"] }
 use burn::nn::{Linear, LinearConfig, Relu};
+use burn::prelude::*;
 
 #[derive(Module, Debug)]
-pub struct Mlp<B: Backend> {
-    hidden: Linear<B>,
-    output: Linear<B>,
+pub struct Mlp {
+    hidden: Linear,
+    output: Linear,
     activation: Relu,
 }
 
-impl<B: Backend> Mlp<B> {
-    pub fn new(device: &B::Device) -> Self {
+impl Mlp {
+    pub fn new(device: &Device) -> Self {
         Self {
             hidden: LinearConfig::new(6, 16).init(device),
             output: LinearConfig::new(16, 3).init(device),
@@ -139,13 +144,20 @@ impl<B: Backend> Mlp<B> {
         }
     }
 
-    pub fn forward(&self, x: Tensor<B, 2>) -> Tensor<B, 2> {
+    pub fn forward(&self, x: Tensor<2>) -> Tensor<2> {
         self.output.forward(self.activation.forward(self.hidden.forward(x)))
     }
 }
+
+fn main() {
+    let device = Device::default();          // the best enabled backend, or the one BURN_DEVICE names
+    let model = Mlp::new(&device);
+    let logits = model.forward(Tensor::zeros([32, 6], &device));
+    println!("{:?}", logits.dims());          // [32, 3]
+}
 ```
 
-Notice the generic `B: Backend`: one model definition, compiled for whichever hardware you choose. That's the generics lesson from Phase 11 at work.
+Notice what *isn't* there. Before Burn 0.22 (October 2026), models were generic over a backend type (`Mlp<B: Backend>`, `Tensor<B, 2>`), and you'll see that in older tutorials and examples. Since 0.22, a tensor carries its rank in the type and its backend in its **`Device` value**, chosen at run time: `Device::default()`, `Device::cuda(0)`, `Device::flex()`, and `device.autodiff()` for training. One model definition, and the hardware is picked when the program starts.
 
 ## Which should you use?
 
@@ -248,9 +260,9 @@ Element `(r, c)` is `data[r * cols + c]`. Compute all the means in one pass and 
 
 ? What makes Burn suitable for microcontrollers?
 - [ ] It uses Python
-- [x] It supports no_std, and the backend is chosen at compile time
+- [x] Its pure-Rust CPU backend builds without the standard library (no_std)
 - [ ] It only runs on GPUs
-> The same model code can target a GPU or a chip with no operating system.
+> The same model code can run on a GPU through a different `Device`, or on a chip with no operating system.
 
 ? You trained a model in PyTorch and want to serve it from a Rust web service. What's the usual route?
 - [ ] Rewrite and retrain it in Rust

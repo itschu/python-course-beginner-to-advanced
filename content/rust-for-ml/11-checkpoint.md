@@ -1,6 +1,6 @@
 ---
 title: "Checkpoint: Rust for Machine Learning"
-summary: Implement and verify ML building blocks in Rust, and choose the right tool for each deployment.
+summary: Implement and verify ML building blocks in Rust, choose the right tool for each deployment, and run a model safely in production.
 minutes: 70
 kind: checkpoint
 language: rust
@@ -164,8 +164,130 @@ fn tie() {
 Use squared distance (no need for `sqrt` when comparing). Only switch to a new centroid when it's strictly closer, which keeps the lower index on ties.
 :::
 
+## Production
+
+:::quiz rml-cp-quiz-production Concepts, continued
+? A plain Rust loop summing a million squared floats takes 1.1 ms in a release build; `np.dot` takes 0.19 ms. Why?
+- [ ] Rust is slower than C
+- [x] np.dot calls a tuned library using SIMD; the plain float loop isn't vectorised because that would change the order of additions
+- [ ] The Rust timing was a debug build
+> Rust can match it with independent accumulators (`chunks_exact`), or by calling the same kind of library.
+
+? You load a scikit-learn pipeline exported with skl2onnx's defaults in tract, and it fails on an operator called `Scaler`. What are your options?
+- [ ] Retrain without scaling
+- [x] Run it with ort (ONNX Runtime supports the ai.onnx.ml operators), or export only the classifier and scale in Rust
+- [ ] Convert the file to JSON
+> tract implements only some of the scikit-learn ONNX operators; always test the exported file in the runtime you'll use.
+
+? In Burn 0.22, how do you run the same model on a GPU instead of the CPU?
+- [ ] Change the generic backend parameter `B` and recompile
+- [x] Create its tensors and modules on a different `Device`, such as `Device::cuda(0)`
+- [ ] Burn only runs on the CPU
+> Since 0.22, the backend lives in the `Device` value, not in the model's type.
+
+? A PyO3 function receives team ids as an `i64` NumPy array and indexes with `id as usize`. What happens with an id of -1?
+- [ ] Python raises ValueError automatically
+- [x] It becomes a huge index; the out-of-bounds panic reaches Python as a PanicException
+- [ ] Rust rejects it at compile time
+> Convert with `usize::try_from` and check the bound, returning a `PyValueError` that names the row.
+
+? Which of these belong in a production scoring service? (choose all that apply)
+- [x] A model version in every response and log line
+- [x] Check values verified before the service reports ready
+- [x] A deadline on the model call, with a labelled fallback
+- [ ] Logging the full request, card numbers included
+> Never log sensitive fields; log ids and decisions.
+:::
+
+:::exercise rml-cp-canary A stable canary split
+A new fraud model serves a small share of cards as a canary. Each card must always get the **same** model (otherwise its scores jump between models from one payment to the next), so the split comes from a hash of the card id. Rust's `DefaultHasher` isn't guaranteed to give the same result across Rust versions or processes, so use **FNV-1a** (64-bit), which is simple and stable:
+
+- start with `0xcbf29ce484222325`; for each byte of the id, XOR the byte in, then multiply by `0x100000001b3` (wrapping);
+- `route(card_id: &str, canary_percent: u8) -> Variant`: `Canary` if `fnv1a(card_id) % 100 < canary_percent`, otherwise `Live`.
+
+@@starter
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Variant {
+    Live,
+    Canary,
+}
+
+fn fnv1a(text: &str) -> u64 {
+    todo!()
+}
+
+fn route(card_id: &str, canary_percent: u8) -> Variant {
+    todo!()
+}
+
+@@solution
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Variant {
+    Live,
+    Canary,
+}
+
+fn fnv1a(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn route(card_id: &str, canary_percent: u8) -> Variant {
+    if fnv1a(card_id) % 100 < canary_percent as u64 {
+        Variant::Canary
+    } else {
+        Variant::Live
+    }
+}
+
+@@tests
+/// Matches the published FNV-1a test vectors
+#[test]
+fn known_values() {
+    assert_eq!(fnv1a(""), 0xcbf29ce484222325);
+    assert_eq!(fnv1a("a"), 0xaf63dc4c8601ec8c);
+    assert_eq!(fnv1a("foobar"), 0x85944171f73967e8);
+}
+
+/// A card always gets the same variant
+#[test]
+fn stable() {
+    for i in 0..100 {
+        let card = format!("card-{i:06}");
+        assert_eq!(route(&card, 5), route(&card, 5));
+    }
+}
+
+/// About the requested share of cards goes to the canary
+#[test]
+fn share() {
+    let canary = (0..20_000).filter(|i| route(&format!("card-{i:06}"), 5) == Variant::Canary).count();
+    assert!((800..=1_200).contains(&canary), "{canary} of 20,000 cards in a 5% canary");
+    assert!((0..1_000).all(|i| route(&format!("card-{i}"), 0) == Variant::Live));
+    assert!((0..1_000).all(|i| route(&format!("card-{i}"), 100) == Variant::Canary));
+}
+
+/// Growing the canary only adds cards: nobody already in it moves back
+#[test]
+fn monotonic() {
+    for i in 0..2_000 {
+        let card = format!("card-{i}");
+        if route(&card, 5) == Variant::Canary {
+            assert_eq!(route(&card, 20), Variant::Canary);
+        }
+    }
+}
+
+@@hint
+`text.bytes()` gives each byte; `hash ^= byte as u64; hash = hash.wrapping_mul(0x100000001b3);`.
+:::
+
 ## Phase 12 complete
 
-You can now implement and verify ML models in Rust, use the Rust ML ecosystem, accelerate Python with PyO3, and move a model from Python to Rust with proof that it behaves identically.
+You can now implement and verify ML models in Rust, use the Rust ML ecosystem with its versions pinned, accelerate Python with PyO3 and ship it as wheels, move a model from Python to Rust with proof that it behaves identically, and serve it with versions, checks, deadlines, fallbacks and parity tests.
 
 Next: Phase 13 leaves the laptop behind. You'll program microcontrollers with MicroPython and embedded Rust, and in Phase 14 you'll put a model on one.

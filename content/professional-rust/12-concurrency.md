@@ -137,6 +137,8 @@ fn main() {
 
 The data lives *inside* the mutex, so it's impossible to touch it without locking. In Python or C++ the lock and the data are separate, and nothing stops you forgetting the lock.
 
+The `MutexGuard` that `lock()` returns is an RAII guard: the lock is held for exactly as long as the guard lives. Keep that scope short, and name the guard: `let _ = counts.lock().unwrap();` drops it at once, so the lock protects nothing, while `let _guard = ...` keeps it to the end of the block. [Resources and API patterns](/learn/professional-rust/resources-and-api-patterns) explains guards and drop order in full.
+
 ## Send and Sync: how the compiler knows
 
 Try to share an `Rc` between threads, or a `RefCell` without a lock:
@@ -161,7 +163,7 @@ The error says `Rc<i32> cannot be sent between threads safely`. Two marker trait
 
 ## Atomics
 
-For a single counter or flag, a mutex is overkill. **Atomic** types are updated with special CPU instructions that can't be interrupted. They're also how interrupt handlers and the main loop communicate on microcontrollers:
+For a single counter or flag, a mutex is overkill. **Atomic** types are updated with special CPU instructions that can't be interrupted. Interrupt handlers and the main loop on a microcontroller use them too, with one caveat: Cortex-M0+ chips such as the RP2040 have atomic `load` and `store` but no compare-and-swap, so `fetch_add` isn't available there without the `portable-atomic` crate or a critical section ([Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma) shows both).
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -185,7 +187,7 @@ fn main() {
 
 ## Rayon: parallelism in one word
 
-In real projects, the [`rayon`](https://docs.rs/rayon) crate turns an iterator into a parallel one by changing `iter()` to `par_iter()`. It splits the work across all your cores automatically:
+In real projects, the [`rayon`](https://docs.rs/rayon) crate turns an iterator into a parallel one by changing `iter()` to `par_iter()`. It splits the work across all your cores automatically ([Locks, atomics and worker pools](/learn/professional-rust/locks-atomics-and-worker-pools) runs it for real):
 
 ```rust static
 use rayon::prelude::*;
@@ -325,3 +327,7 @@ Clone `tx` for each thread and `move` the clone in. After spawning, `drop(tx)` s
 - [ ] Logic errors
 > Deadlocks are still possible; data races are compile errors.
 :::
+
+## What's next
+
+Threads, channels, `Arc<Mutex<T>>` and atomics are the building blocks. [Locks, atomics and worker pools](/learn/professional-rust/locks-atomics-and-worker-pools) covers what goes wrong with them in production (poisoning, deadlocks, unbounded queues, memory ordering) and builds a worker pool that shuts down cleanly.

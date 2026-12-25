@@ -14,9 +14,11 @@ Inside an `unsafe { ... }` block you can do five extra things:
 
 1. Dereference a **raw pointer** (`*const T`, `*mut T`)
 2. Call an `unsafe fn` (including C functions)
-3. Access or modify a mutable `static` variable
+3. Access or modify a mutable `static` variable (`static mut`)
 4. Implement an `unsafe trait` (like `Send` by hand)
 5. Access fields of a `union`
+
+`static mut` deserves a warning of its own. Any reference to one is easily undefined behaviour (two `&mut` to the same data from different places), so since edition 2024 taking a reference to a `static mut` is an error by default (the `static_mut_refs` lint is deny). Use an atomic, a `Mutex`, `OnceLock` or a critical-section cell instead; if you truly need the raw address, `&raw mut COUNTER` gives a raw pointer without creating a reference.
 
 That's all. `unsafe` doesn't turn off the borrow checker or type checking for normal references. It means: "I, the programmer, promise this is correct; the compiler can't check it." Every `unsafe` block should come with a `// SAFETY:` comment explaining why the promise holds.
 
@@ -68,13 +70,13 @@ fn main() {
 
 ## Volatile access: talking to hardware
 
-On a microcontroller, hardware is controlled through **memory-mapped registers**: special addresses where reading or writing talks to a peripheral instead of RAM. On the Raspberry Pi Pico's RP2040, for example, writing a bit mask to the address `0xd000_0014` sets output pins high.
+On a microcontroller, hardware is controlled through **memory-mapped registers**: special addresses where reading or writing talks to a peripheral instead of RAM. On the Raspberry Pi Pico's RP2040, for example, writing a bit mask to the address `0xd000_0014` sets output pins high. Register maps are chip-specific: on the RP2350 (the Pico 2), the same `GPIO_OUT_SET` register is at `0xd000_0018`, and `0x14` is a different register. Always check the datasheet for the exact chip.
 
 Normally the compiler may optimise away a write that's never read back, or merge two reads into one. For hardware that would be a disaster, so register access uses **volatile** reads and writes, which the compiler must perform exactly as written:
 
 ```rust static
-const SIO_GPIO_OUT_SET: *mut u32 = 0xd000_0014 as *mut u32;   // RP2040: set output pins high
-const LED_PIN: u32 = 25;
+const SIO_GPIO_OUT_SET: *mut u32 = 0xd000_0014 as *mut u32;   // RP2040 only (RP2350: 0xd000_0018)
+const LED_PIN: u32 = 25;                                       // the Pico's LED; Pico W boards wire it elsewhere
 
 fn led_on() {
     // SAFETY: this address is the RP2040's GPIO_OUT_SET register, and writing a
@@ -148,6 +150,13 @@ pub extern "C" fn predict(elo_diff: f32) -> Prediction {
 }
 ```
 
+To build this as a library other languages can load, tell Cargo to produce a C-compatible dynamic library:
+
+```toml
+[lib]
+crate-type = ["cdylib"]      # libpredict.so on Linux, libpredict.dylib on macOS, predict.dll on Windows
+```
+
 ```python static
 import ctypes
 
@@ -162,12 +171,97 @@ print(p.home, p.draw, p.away)
 
 For Python, the PyO3 crate (Phase 12) is far more convenient than raw `ctypes`: it handles Python objects, errors and NumPy arrays safely.
 
+## Panics, strings and ownership at the boundary
+
+Two rules keep an FFI boundary sound.
+
+**Never let a panic cross it.** Unwinding into C code is undefined behaviour in general; since Rust 1.81, a panic that tries to leave an `extern "C"` function aborts the whole process instead, which is safe but still takes down the host program (a Python interpreter, a vendor's firmware). Catch panics at the boundary with `std::panic::catch_unwind` and turn them into an error code, as [Designing errors](/learn/professional-rust/designing-errors) promised:
+
+```rust
+use std::ffi::{c_char, c_int, CStr};
+use std::panic::{self, AssertUnwindSafe};
+
+fn parse_reading(text: &str) -> Result<i32, String> {
+    let celsius: f32 = text.trim().parse().map_err(|_| format!("not a number: {text:?}"))?;
+    if !(-50.0..=150.0).contains(&celsius) {
+        panic!("sensor driver bug: {celsius} °C is out of range");   // a bug, not an input error
+    }
+    Ok((celsius * 100.0) as i32)
+}
+
+/// Returns 0 and writes centi-degrees to `out`, or a negative error code.
+/// # Safety
+/// `text` must be a valid NUL-terminated string and `out` a valid pointer to an i32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reading_centi_celsius(text: *const c_char, out: *mut i32) -> c_int {
+    if text.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: the caller promises text is a valid C string (checked non-null above).
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+        return -2;                                                     // not UTF-8
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| parse_reading(text))) {
+        Ok(Ok(value)) => {
+            // SAFETY: out is non-null and the caller promises it points at an i32.
+            unsafe { *out = value };
+            0
+        }
+        Ok(Err(_)) => -3,                                              // bad input
+        Err(_) => -4,                                                  // a panic: a bug, reported, not unwound into C
+    }
+}
+
+fn main() {
+    let mut value = 0;
+    for input in [c"21.5", c"warm", c"999"] {
+        // SAFETY: C string literals are valid and NUL-terminated; value is a live i32.
+        let code = unsafe { reading_centi_celsius(input.as_ptr(), &mut value) };
+        println!("{input:?} -> code {code}, value {value}");
+    }
+}
+```
+
+(The panic message still appears on standard error; the program carries on.)
+
+**Be clear about who frees memory.** Memory must be freed by the allocator that allocated it. A string Rust hands to C is created with `CString::into_raw`, which gives up Rust's ownership; C must hand it back to a Rust function that calls `CString::from_raw` to free it, never to C's `free`. The usual API pairs every allocating function with a `_free` function:
+
+```rust
+use std::ffi::{c_char, CString};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sensor_label(id: u32) -> *mut c_char {
+    CString::new(format!("probe-{id:04}")).expect("no NUL bytes in a formatted number").into_raw()
+}
+
+/// # Safety
+/// `label` must come from `sensor_label`, and be freed only once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sensor_label_free(label: *mut c_char) {
+    if !label.is_null() {
+        // SAFETY: label came from CString::into_raw in sensor_label and hasn't been freed.
+        drop(unsafe { CString::from_raw(label) });
+    }
+}
+
+fn main() {
+    let label = sensor_label(42);                       // what C code would receive
+    // SAFETY: label is a valid C string we just created.
+    println!("{:?}", unsafe { std::ffi::CStr::from_ptr(label) });
+    // SAFETY: label came from sensor_label and is freed exactly once.
+    unsafe { sensor_label_free(label) };
+}
+```
+
+Two more things you'll meet in FFI code: `MaybeUninit<T>` for buffers that C fills in (it lets you hold memory that isn't initialised yet without undefined behaviour), and the aliasing rule that a `&mut` must be the only way to reach its data while it lives, which C code doesn't know about, so don't hand C a pointer derived from a `&mut` you keep using.
+
 ## Guidelines
 
 - Prefer safe code. Use `unsafe` only for FFI, hardware access, or proven performance needs.
 - Keep each `unsafe` block as small as possible, and write a `// SAFETY:` comment.
 - Wrap it in a safe API so callers can't misuse it.
 - Test unsafe code with [Miri](https://github.com/rust-lang/miri) (`cargo +nightly miri test`), which detects undefined behaviour.
+- At every FFI boundary: no panics across it, a documented owner for every pointer, and a `_free` function for everything you allocate.
 
 ## Practice
 
@@ -321,3 +415,7 @@ For a field, shift right by `offset`, then AND with a mask of `width` ones: `(1 
 - [ ] Avoid comments so it's harder to misuse
 > This is how the standard library itself is written.
 :::
+
+## What's next
+
+[Performance and profiling](/learn/professional-rust/performance-and-profiling) is where most people are tempted to reach for `unsafe`, and where measuring first usually shows they don't need to.
