@@ -33,6 +33,8 @@ fn main() {
 }
 ```
 
+Since Rust 1.84 the standard library (and `core`, so it works in `no_std` firmware) has `u64::isqrt`, so in your own code you can write `n.isqrt()`. Writing it once by hand is still worth it: you'll meet hand-rolled square roots in C firmware, and the iteration count is the thing to look at when profiling. A better first guess, such as `1 << ((64 - n.leading_zeros() + 1) / 2)`, which is already within a factor of two, cuts the loop to a handful of iterations.
+
 ## The window features
 
 With `N = 40` samples of `[x, y, z]` counts as `i16`, compute the sums in `i64` ([Sensor data, windows and features](/learn/edge-ai/sensor-data-and-features) showed `N·Σx²` can reach about 1.7 × 10¹², far beyond `i32`):
@@ -101,7 +103,7 @@ fn main() {
 
 Const generics (Phase 11) make each layer's shape part of its type: `dense::<5, 8>` and `dense::<8, 4>` are separate functions the compiler optimises for their exact sizes, and passing a wrongly shaped weight matrix is a compile error.
 
-How much work is one prediction? The first layer is 5 × 8 = 40 multiply-accumulates, the second 8 × 4 = 32: **72 MACs**. Even the RP2040's Cortex-M0+, which takes a cycle or so per 32-bit multiply, does that in well under 10 microseconds at 125 MHz. The feature extraction (120 samples, a few operations each, plus three square roots) costs more than the network.
+How much work is one prediction? The first layer is 5 × 8 = 40 multiply-accumulates, the second 8 × 4 = 32: **72 MACs**, plus a few dozen 64-bit multiplies for the requantizations. That's a small load for any microcontroller, but resist the temptation to put a number of microseconds on it from a cycle count: the M0+ has no 64-bit multiply instruction (an `i64` product is a short library routine), and memory waits, loop overhead and the compiler's choices all add up. The **feature extraction** costs more than the network: 120 samples with a 64-bit square each, then three integer square roots, and the Newton loop above takes 17 to 23 iterations per axis on this dataset's windows, each with a 64-bit division. The M0+ has no divide instruction at all (the RP2040's hardware divider is 32-bit), so each of those roughly 60 divisions is a software routine, and the whole prediction is more likely hundreds of microseconds than tens. That's an estimate, not a measurement: [Deploying on a microcontroller](/learn/edge-ai/deploying-on-a-microcontroller) measures it on the device, which is the only number worth quoting.
 
 ## Practice
 

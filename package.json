@@ -11,7 +11,7 @@
     "validate": ".venv/bin/python scripts/validate_content.py && npm run validate:mobile",
     "test:rn": "node scripts/test_rn_runtime.mjs",
     "validate:mobile": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/validate_mobile.mjs",
-    "data": "python3 scripts/generate_datasets.py && python3 scripts/generate_business_datasets.py && python3 scripts/generate_maths_datasets.py && python3 scripts/generate_ml_datasets.py && python3 scripts/generate_model_predictions.py && python3 scripts/generate_applied_datasets.py && python3 scripts/generate_llm_datasets.py",
+    "data": "python3 scripts/generate_datasets.py && python3 scripts/generate_business_datasets.py && python3 scripts/generate_maths_datasets.py && python3 scripts/generate_ml_datasets.py && python3 scripts/generate_model_predictions.py && python3 scripts/generate_applied_datasets.py && python3 scripts/generate_llm_datasets.py && python3 scripts/generate_edge_datasets.py",
     "db:migrate": "node scripts/migrate.mjs",
     "notebooks": "python3 scripts/build_notebooks.py"
   },

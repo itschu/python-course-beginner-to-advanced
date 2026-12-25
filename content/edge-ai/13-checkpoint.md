@@ -1,6 +1,6 @@
 ---
 title: "Checkpoint: Edge AI & TinyML"
-summary: Budgets, features, quantization and deployment, tested together.
+summary: Sampling and spectra, features, anomaly detection, quantization, convolutions, deployment and field evaluation, tested together.
 minutes: 60
 kind: checkpoint
 ---
@@ -153,8 +153,117 @@ def test_nothing_fits():
 Compute flash as `n_in * n_out` (int8 weights) plus `4 * n_out` (int32 biases) per layer, and MACs as `n_in * n_out`. Sorting tuples like `(-accuracy, macs, name)` puts the best candidate first.
 :::
 
+:::quiz tinyml-cp-signals Signals, anomalies and the field
+? An accelerometer is read 25 times a second with its low-pass filter at 260 Hz. A machine nearby vibrates at 18 Hz. What appears in the data?
+- [ ] Nothing: 18 Hz is above the Nyquist frequency
+- [x] A 7 Hz oscillation
+- [ ] An 18 Hz oscillation, slightly weakened
+> |18 − 25| = 7 Hz. Set the sensor's low-pass filter below 12.5 Hz, or sample faster and decimate with a proper filter.
+
+? You decimate a 100 Hz stream to 25 Hz. Why filter first instead of keeping every fourth sample?
+- [x] Keeping every fourth sample is sampling at 25 Hz, so everything between 12.5 and 50 Hz aliases; a low-pass FIR filter must remove it first
+- [ ] To save memory
+- [ ] Filtering is optional if the signal is smooth
+> Decimation without a filter is the same mistake as polling a sensor slowly.
+
+? A plant monitors 200 machines, each checked 24 times a day, and the team can handle one false alarm a day. Without a persistence rule, what false-alarm probability per check is that?
+- [ ] 0.5%
+- [x] About 0.02%
+- [ ] 4%
+> 200 × 24 = 4,800 checks a day: 1 / 4,800 ≈ 0.021%. A persistence rule (k of n) relaxes the per-check requirement a great deal.
+
+? A rolling-element bearing is starting to fail. Which feature usually rises first?
+- [ ] Velocity RMS
+- [ ] The 1× amplitude
+- [x] The envelope spectrum at the bearing's defect frequency
+> The defect's impacts ring a high-frequency resonance; the envelope recovers their repetition rate long before overall levels move.
+
+? A keyword spotter is 96% accurate on balanced test clips. What's the most important number still missing?
+- [x] False activations per hour on long, realistic background audio, at an acceptable miss rate
+- [ ] Accuracy on a second balanced test set
+- [ ] The number of parameters
+> A device hears hours of non-keywords for every keyword.
+
+? Wrist-band windows come from 20 people. A random split gives 99% and a split by person 85%. Which do you report for a product launch, and why?
+- [ ] 99%, because it uses more of the data
+- [x] 85%, because launch users are new people; the random split lets person-specific patterns leak from training into test
+- [ ] Their average
+> The test set should look like deployment: people the model has never seen.
+:::
+
+:::exercise tinyml-cp-vibration-findings Read a vibration spectrum
+Write `findings(spectrum, envelope, df, rpm, balls, ball_d, pitch_d, limits)`.
+
+- `spectrum` and `envelope` are amplitude spectra (lists of floats, bin `k` at frequency `k * df`): the ordinary spectrum and the envelope spectrum of one capture.
+- The amplitude "at" a frequency `f` is the maximum over bins `round(f / df) - 2` to `round(f / df) + 2` (inclusive, clipped to the list).
+- With shaft frequency `fr = rpm / 60` and `r = ball_d / pitch_d`: BPFO `= balls / 2 * fr * (1 - r)` and BPFI `= balls / 2 * fr * (1 + r)`.
+- `limits` is a dict with keys `"imbalance"`, `"misalignment"`, `"outer race"` and `"inner race"`.
+
+Return a sorted list of the findings whose amplitude is **above** its limit: `"imbalance"` (the spectrum at 1× `fr`), `"misalignment"` (the spectrum at 2× `fr`), `"outer race"` (the envelope at BPFO) and `"inner race"` (the envelope at BPFI).
+
+@@starter
+def findings(spectrum, envelope, df, rpm, balls, ball_d, pitch_d, limits):
+    pass
+
+@@solution
+def findings(spectrum, envelope, df, rpm, balls, ball_d, pitch_d, limits):
+    def at(values, f):
+        k = round(f / df)
+        window = values[max(k - 2, 0) : k + 3]
+        return max(window) if window else 0.0
+
+    fr = rpm / 60
+    r = ball_d / pitch_d
+    amplitudes = {
+        "imbalance": at(spectrum, fr),
+        "misalignment": at(spectrum, 2 * fr),
+        "outer race": at(envelope, balls / 2 * fr * (1 - r)),
+        "inner race": at(envelope, balls / 2 * fr * (1 + r)),
+    }
+    return sorted(name for name, a in amplitudes.items() if a > limits[name])
+
+@@tests
+LIMITS = {"imbalance": 0.05, "misalignment": 0.05, "outer race": 0.01, "inner race": 0.01}
+
+def spectra(peaks_spec, peaks_env, n=2049):
+    spec, env = [0.002] * n, [0.001] * n
+    for k, a in peaks_spec.items():
+        spec[k] = a
+    for k, a in peaks_env.items():
+        env[k] = a
+    return spec, env
+
+def test_healthy():
+    """Small tones: no findings"""
+    spec, env = spectra({25: 0.02, 49: 0.01}, {88: 0.002})
+    assert findings(spec, env, 1.0, 1480, 9, 7.94, 39.04, LIMITS) == []
+
+def test_imbalance_and_outer_race():
+    """A big 1x tone and an envelope peak at BPFO (88.4 Hz)"""
+    spec, env = spectra({25: 0.3}, {89: 0.05})
+    assert findings(spec, env, 1.0, 1480, 9, 7.94, 39.04, LIMITS) == ["imbalance", "outer race"]
+
+def test_near_bins():
+    """Peaks a bin or two away from the formula still count (speed and slip vary)"""
+    spec, env = spectra({51: 0.2}, {135: 0.03})      # 2x = 49.3 Hz, BPFI = 133.6 Hz
+    assert findings(spec, env, 1.0, 1480, 9, 7.94, 39.04, LIMITS) == ["inner race", "misalignment"]
+
+def test_bpfo_peak_in_ordinary_spectrum_only():
+    """A tone at BPFO in the ordinary spectrum isn't an envelope finding"""
+    spec, env = spectra({88: 0.5}, {})
+    assert findings(spec, env, 1.0, 1480, 9, 7.94, 39.04, LIMITS) == []
+
+def test_coarser_bins():
+    """Works with 2 Hz bins"""
+    spec, env = spectra({12: 0.3}, {}, n=1025)       # 24.7 Hz is bin 12 at 2 Hz spacing
+    assert findings(spec, env, 2.0, 1480, 9, 7.94, 39.04, LIMITS) == ["imbalance"]
+
+@@hint
+Write a helper `at(values, f)` that takes the maximum of `values[max(k - 2, 0) : k + 3]` with `k = round(f / df)`. Use the ordinary spectrum for 1× and 2×, and the envelope for the bearing frequencies.
+:::
+
 ## Phase 14 complete
 
-You've taken a model all the way from raw sensor data to firmware: designing integer features, training under a budget, quantizing to int8, exporting it as code, writing bit-exact integer inference in Rust, and planning its deployment, measurement and updates.
+You've taken models all the way from raw sensor data to firmware and into the field: sampling without aliasing and filtering in integers, reading spectra, designing integer features, training under a budget, detecting machine faults from healthy data alone, quantizing to int8 with the multiplier-and-shift arithmetic real runtimes use, exporting as code, writing bit-exact integer inference and convolutions in Rust, deploying with sensor faults and missed samples handled, and judging the result the way users do, in false alarms per hour on people the model has never seen.
 
 The final phase pulls everything together into a capstone (on a server, or on a device) and looks at careers in ML engineering and embedded systems.

@@ -1,6 +1,6 @@
 ---
 title: "Quantization: from float32 to int8"
-summary: Represent weights and activations as 8-bit integers with a scale, do a whole layer in integer arithmetic, fold the scaler into the input, and measure what accuracy it costs.
+summary: Represent weights and activations as 8-bit integers with a scale, do a whole layer in integer arithmetic, fold the scaler into the input, and measure what accuracy it costs. Then the production details - multiplier-and-shift requantization as in CMSIS-NN and TFLite Micro, per-channel scales, activation outliers and quantization-aware training.
 minutes: 65
 kind: lesson
 ---
@@ -49,7 +49,7 @@ Before the next layer, the output must become int8 again with its own scale $s_y
 q_y = (acc × m + 2^23) >> 24          // + 2^23 rounds to nearest; >> 24 divides by 2^24
 ```
 
-with a 64-bit intermediate. This is exactly how TensorFlow Lite Micro and CMSIS-NN requantize.
+with a 64-bit intermediate. This course uses one fixed shift of 24 because it's simple to read and precise enough for this model. Production runtimes use the same idea with one refinement, a multiplier normalised to 31 bits with its own shift, covered after the full model below.
 
 ## Folding the scaler into the input
 
@@ -138,10 +138,101 @@ print("hidden multiplier", h_mult, "≈", round(h_mult / (1 << SHIFT), 6))
 
 Two details make the integer version simple:
 
-- The **softmax** isn't needed to pick a class: it never changes which logit is largest. If you need probabilities (for a confidence threshold), compare logits instead, or compute softmax only on the winner.
+- The **softmax** isn't needed to pick a class: it never changes which logit is largest. If you need a confidence measure, compare the gap between the top two logits (what the smoother in [Deploying on a microcontroller](/learn/edge-ai/deploying-on-a-microcontroller) does), or dequantize all the logits and run softmax over all of them: its denominator needs every logit, so there's no softmax "of the winner" alone.
 - **ReLU** before requantization is just `max(acc, 0)`.
 
-Quantization usually costs a little accuracy. Here, one test window out of 60 flips. If the drop were larger, the usual fixes are per-channel scales (one scale per output unit instead of per tensor), better calibration (clip outliers at a percentile instead of the max), or **quantization-aware training**, where the model is trained with simulated rounding so it learns weights that survive it.
+Quantization usually costs a little accuracy. Here, one test window out of 60 flips. If the drop were larger, there are three standard fixes, each covered below: per-channel scales, better calibration of activations, and quantization-aware training.
+
+## Multiplier and shift: how CMSIS-NN and TFLite Micro requantize
+
+A fixed Q24 multiplier has a weakness: its precision depends on the size of $M$. $M = 0.5$ becomes $2^{23}$, with 24 significant bits, but a small $M$ such as $10^{-6}$ becomes 17: only about four significant bits, so the rescaling is off by more than 1%. Requantization factors span many orders of magnitude in real networks (they depend on each layer's scales), so production runtimes **normalise** the multiplier. TensorFlow Lite's `QuantizeMultiplier` writes $M = q \times 2^{\text{shift}}$ with $0.5 \le q < 1$ (that's `frexp`), stores $q$ as a 31-bit integer $m = \text{round}(q \times 2^{31})$ and keeps the shift separately. CMSIS-NN's `arm_nn_requantize` takes exactly that pair, per tensor or per channel, and computes $\text{acc} \times m \times 2^{\text{shift} - 31}$ in two rounded steps: a "doubling high multiply" (the top 32 bits of $2 \times \text{acc} \times m$, rounded) and a rounding right shift by $-\text{shift}$ (ties away from zero) when the shift is negative.
+
+```python
+import math
+
+def quantize_multiplier(real):
+    """(m, shift) with real = m * 2**(shift - 31) and 2**30 <= m < 2**31, as TFLite's QuantizeMultiplier."""
+    q, shift = math.frexp(real)                     # real = q * 2**shift, 0.5 <= q < 1
+    m = round(q * (1 << 31))
+    if m == 1 << 31:                                # q rounded up to 1.0
+        m, shift = m // 2, shift + 1
+    return m, shift
+
+def requantize(acc, m, shift):
+    """CMSIS-NN's arm_nn_requantize (its default build), on Python ints."""
+    x = (acc * (1 << max(shift, 0)) * m + (1 << 30)) >> 31   # doubling high multiply, rounded
+    right = max(-shift, 0)
+    if right:                                                 # rounding divide by 2**right, ties away from 0
+        mask = (1 << right) - 1
+        remainder, x = x & mask, x >> right
+        x += remainder > (mask >> 1) + (x < 0)
+    return x
+
+for real in (0.5, 0.0123, 3e-4, 1e-6):
+    m, shift = quantize_multiplier(real)
+    q24 = round(real * (1 << 24))
+    err31 = abs(m * 2.0 ** (shift - 31) - real) / real
+    err24 = abs(q24 / (1 << 24) - real) / real
+    print(f"M = {real:<7}: (m, shift) = ({m}, {shift:>3}), error {err31:.1e} | Q24 m = {q24:>8}, error {err24:.1e}")
+
+acc = 123_456
+for real in (0.0123, 1e-6):
+    m, shift = quantize_multiplier(real)
+    print(f"requantize({acc}, M = {real}): {requantize(acc, m, shift)}  (exact {acc * real:.4f})")
+```
+
+The normalised multiplier keeps the relative error below $10^{-9}$ whatever the size of $M$; Q24's error grows past 1% for the smallest factor. For this lesson's gesture model the factors are moderate and Q24 is exact enough, which is why the rest of the phase keeps it. If you need outputs that match TensorFlow Lite Micro or CMSIS-NN bit for bit (for example, to check a converted model against your own reference), use their representation and their rounding exactly: [Convolutions and keyword spotting](/learn/edge-ai/convolutions-and-keyword-spotting) does.
+
+## Per-channel scales
+
+One scale for a whole weight matrix is set by its single largest weight. A hidden unit whose weights are all small then uses only a few of the 255 int8 levels, and loses relative precision. **Per-channel** quantization gives each output unit (each row of $W$, each output channel of a convolution) its own scale. The bias of unit $k$ is quantized to $s_x s_{w,k}$, and each unit gets its own requantization factor; nothing else changes. Look at how many levels each row of a weight matrix uses:
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(7)
+W = rng.normal(0, 1, (6, 5)) * np.array([[2.0], [1.0], [0.5], [0.2], [0.1], [0.05]])   # rows of very different size
+
+def max_abs_level(q):
+    return np.abs(q).max(axis=1)
+
+per_tensor = np.round(W / (np.abs(W).max() / 127))
+scales = np.abs(W).max(axis=1, keepdims=True) / 127
+per_channel = np.round(W / scales)
+err_tensor = np.abs(per_tensor * np.abs(W).max() / 127 - W).max(axis=1) / np.abs(W).max(axis=1)
+err_channel = np.abs(per_channel * scales - W).max(axis=1) / np.abs(W).max(axis=1)
+for k in range(6):
+    print(f"row {k}: largest |w| {np.abs(W[k]).max():.3f} | per-tensor uses levels up to {int(max_abs_level(per_tensor)[k]):>3}, "
+          f"worst error {err_tensor[k]:6.1%} | per-channel up to {int(max_abs_level(per_channel)[k])}, worst error {err_channel[k]:.1%}")
+```
+
+With one scale, the smallest row uses only 9 levels and its worst weight is off by 4.5% of the row's largest weight; per channel, every row uses all 127 levels and stays within 0.4%. TensorFlow Lite quantizes convolution weights per channel by default, and CMSIS-NN's convolution kernels take per-channel multipliers and shifts.
+
+## Activation outliers and calibration
+
+Activations are calibrated on data, and the maximum is a fragile statistic: one unusual window (a knock, a clipped sample) can set the scale for every other input, leaving the typical activations with few levels. The usual remedy is to calibrate on a **percentile** (say the 99.9th) or to minimise the quantization error over a calibration set, and let the rare outliers clip at 127:
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(1)
+activations = np.abs(rng.normal(0, 1, 10_000))
+activations[17] = 40.0                                   # one outlier in the calibration data
+
+for name, top in [("max", activations.max()), ("99.9th percentile", np.percentile(activations, 99.9))]:
+    scale = top / 127
+    q = np.clip(np.round(activations / scale), 0, 127)
+    typical = activations < 2
+    err = np.abs(q * scale - activations)[typical].mean()
+    print(f"calibrate on the {name:<18}: scale {scale:.4f}, typical values use levels up to {int(q[typical].max()):>3}, "
+          f"mean error on them {err:.4f}")
+```
+
+Calibrated on the maximum, the outlier squeezes all typical activations into the bottom few levels. On the percentile, they use levels up to 74, their mean error falls more than tenfold, and only the outlier (and a few values near it) clip. The calibration set must also be **representative**: if it has no shakes, the shake activations will clip in the field.
+
+## Quantization-aware training
+
+When post-training quantization costs too much accuracy, **quantization-aware training** (QAT) trains the network with the rounding in the loop. In the forward pass every weight (and activation) goes through a *fake quantizer*, $\hat{w} = s \cdot \text{clamp}(\text{round}(w/s), -127, 127)$, so the loss sees the quantized network. Rounding has a zero gradient almost everywhere, so the backward pass treats the fake quantizer as the identity inside the clamp range (the **straight-through estimator**), and the float weights keep learning. The network learns weights that sit well on the int8 grid. TensorFlow's Model Optimization Toolkit and PyTorch's quantization tools provide it; it's usually applied as a short fine-tuning run on an already-trained model, and it rarely matters for a network as small and tolerant as the gesture model.
 
 ## Practice
 
@@ -253,6 +344,131 @@ def test_dense():
 Python's `>>` on negative numbers rounds toward negative infinity, exactly like Rust's `>>` on signed integers. Adding `2**(shift - 1)` first turns that into round-to-nearest.
 :::
 
+:::exercise tinyml-requantize-q31 Multiplier and shift, as CMSIS-NN does it
+Write `quantize_multiplier(real)` for a positive float: use `math.frexp(real)` to get `q, shift` with `real = q * 2**shift`; then `m = round(q * 2**31)`; if `m == 2**31`, halve `m` and add 1 to `shift`. Return `(m, shift)`.
+
+Then write `requantize(acc, m, shift)` exactly as CMSIS-NN's default build does, on Python ints:
+
+1. `x = acc * 2**max(shift, 0)`
+2. `x = (x * m + 2**30) >> 31` (the rounded "doubling high multiply")
+3. if `shift < 0`, divide by `2**(-shift)` rounding to nearest with ties **away from zero**: with `e = -shift`, `mask = 2**e - 1`, `remainder = x & mask`, `x = x >> e`, `threshold = (mask >> 1) + (1 if x < 0 else 0)`, and add 1 to `x` if `remainder > threshold`.
+
+@@starter
+import math
+
+def quantize_multiplier(real):
+    pass
+
+def requantize(acc, m, shift):
+    pass
+
+@@solution
+import math
+
+def quantize_multiplier(real):
+    q, shift = math.frexp(real)
+    m = round(q * (1 << 31))
+    if m == 1 << 31:
+        m, shift = m // 2, shift + 1
+    return m, shift
+
+def requantize(acc, m, shift):
+    x = acc * (1 << max(shift, 0))
+    x = (x * m + (1 << 30)) >> 31
+    if shift < 0:
+        e = -shift
+        mask = (1 << e) - 1
+        remainder, x = x & mask, x >> e
+        threshold = (mask >> 1) + (1 if x < 0 else 0)
+        if remainder > threshold:
+            x += 1
+    return x
+
+@@tests
+def test_multiplier():
+    """Normalised to [2**30, 2**31), with the right shift"""
+    assert quantize_multiplier(0.5) == (1 << 30, 0)
+    assert quantize_multiplier(0.0123) == (1690499128, -6)
+    assert quantize_multiplier(1.75) == (1879048192, 1)
+    m, shift = quantize_multiplier(2e-6)
+    assert 1 << 30 <= m < 1 << 31 and abs(m * 2.0 ** (shift - 31) - 2e-6) < 1e-15
+
+def test_rounds_up_to_one():
+    """A q that rounds to 2**31 is renormalised"""
+    m, shift = quantize_multiplier(1 - 2**-40)
+    assert (m, shift) == (1 << 30, 1)
+
+def test_requantize_values():
+    """Matches CMSIS-NN on several accumulators"""
+    m, s = quantize_multiplier(0.0123)
+    assert [requantize(a, m, s) for a in (123456, -123456, 0, 40, 41)] == [1519, -1519, 0, 0, 1]
+
+def test_ties_away_from_zero():
+    """The final shift rounds ties away from zero"""
+    m, s = quantize_multiplier(0.25)       # (2**30, -1): halves after the doubling high multiply
+    assert [requantize(a, m, s) for a in (2, 6, -2, -6)] == [1, 2, -1, -2]
+
+def test_left_shift():
+    """Factors above 1 shift left first"""
+    m, s = quantize_multiplier(1.75)
+    assert requantize(100, m, s) == 175
+
+@@hint
+`math.frexp(0.0123)` gives `(0.7872, -6)`. In Python, `x & mask` and `x >> e` behave on negative numbers exactly like C's on two's-complement `int32`.
+:::
+
+:::exercise tinyml-per-channel Per-channel weight scales
+Write `quantize_per_channel(W)` for a weight matrix given as a list of rows (one row per output unit). Each row gets its own scale `max(|w|) / 127` (1.0 for an all-zero row), and its weights become `round(w / scale)`, clamped to [-127, 127], as ints. Return `(q_rows, scales)`.
+
+Then write `bias_and_multipliers(bias, scales, s_x, s_y)`: for each output unit `k`, the int32 bias `round(bias[k] / (s_x * scales[k]))` and the requantization factor `s_x * scales[k] / s_y` (a float). Return `(bias_q, factors)`.
+
+@@starter
+def quantize_per_channel(W):
+    pass
+
+def bias_and_multipliers(bias, scales, s_x, s_y):
+    pass
+
+@@solution
+def quantize_per_channel(W):
+    q_rows, scales = [], []
+    for row in W:
+        largest = max(abs(w) for w in row)
+        scale = largest / 127 if largest > 0 else 1.0
+        q_rows.append([max(-127, min(127, round(w / scale))) for w in row])
+        scales.append(scale)
+    return q_rows, scales
+
+def bias_and_multipliers(bias, scales, s_x, s_y):
+    bias_q = [round(b / (s_x * s)) for b, s in zip(bias, scales)]
+    factors = [s_x * s / s_y for s in scales]
+    return bias_q, factors
+
+@@tests
+def test_each_row_full_range():
+    """Every row's largest weight maps to 127"""
+    q, scales = quantize_per_channel([[2.0, -1.0, 0.5], [0.02, -0.01, 0.005]])
+    assert q == [[127, -64, 32], [127, -64, 32]]
+    assert abs(scales[0] - 2 / 127) < 1e-12 and abs(scales[1] - 0.02 / 127) < 1e-12
+
+def test_zero_row():
+    """An all-zero row doesn't divide by zero"""
+    q, scales = quantize_per_channel([[0.0, 0.0], [1.0, -1.0]])
+    assert q[0] == [0, 0] and scales[0] == 1.0 and q[1] == [127, -127]
+
+def test_ints():
+    """Quantized weights are plain ints"""
+    q, _ = quantize_per_channel([[0.3, -0.7, 0.11]])
+    assert all(type(v) is int for v in q[0])
+
+def test_bias_and_factors():
+    """Each unit's bias and factor use its own scale"""
+    _, scales = quantize_per_channel([[1.27, 0.0], [0.127, 0.0]])
+    bias_q, factors = bias_and_multipliers([0.5, 0.5], scales, s_x=0.02, s_y=0.1)
+    assert bias_q == [2500, 25000]
+    assert abs(factors[0] - 0.002) < 1e-12 and abs(factors[1] - 0.0002) < 1e-12
+:::
+
 :::quiz tinyml-quant-check Quick check
 ? With symmetric int8 quantization and scale s, what's the largest rounding error for one weight?
 - [ ] s
@@ -271,6 +487,12 @@ Python's `>>` on negative numbers rounds toward negative infinity, exactly like 
 - [x] Softmax never changes which output is largest, so argmax of the logits gives the same class
 - [ ] The int8 logits are already probabilities
 > Softmax is monotonic.
+
+? A layer's requantization factor is 0.000002. Why do CMSIS-NN and TFLite Micro store it as a 31-bit multiplier with a separate shift, rather than as round(M × 2²⁴)?
+- [ ] Because 2²⁴ overflows an int32
+- [x] Q24 would store it as 34, a six-bit number; a normalised multiplier keeps 31 bits of precision for any size of factor
+- [ ] Because shifts are faster than multiplies
+> 0.000002 × 2²⁴ ≈ 33.6, which rounds to 34: an error of about 1%. frexp-style normalisation avoids that.
 
 ? Accuracy drops a lot after quantization. Which are reasonable fixes? (choose all that apply)
 - [x] Per-channel scales

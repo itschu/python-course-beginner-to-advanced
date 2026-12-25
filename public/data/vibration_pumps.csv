@@ -1,0 +1,9 @@
+pump,fault,onset_day,end_day,end_reason,vanes,bearing_balls,ball_diameter_mm,pitch_diameter_mm
+P01,none,,120,still running,6,9,7.94,39.04
+P02,none,,120,still running,6,9,7.94,39.04
+P03,none,,120,still running,6,9,7.94,39.04
+P04,none,,120,still running,6,9,7.94,39.04
+P05,imbalance,38,96,removed for balancing,6,9,7.94,39.04
+P06,misalignment,30,104,removed for realignment,6,9,7.94,39.04
+P07,outer_race,52,101,bearing failed,6,9,7.94,39.04
+P08,inner_race,61,109,bearing failed,6,9,7.94,39.04

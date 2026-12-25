@@ -208,7 +208,7 @@ The defences, in order:
 2. **Filter before sampling**: an analog low-pass filter (an RC filter on the sensor input, or a sensor's built-in digital low-pass setting) removes what you can't sample fast enough. Filtering in software *after* sampling is too late.
 3. When you can choose the sample rate freely, sample so mains hum averages out: averaging over exactly 20 ms (one 50 Hz cycle) or 100 ms (five 50 Hz cycles and six 60 Hz cycles) cancels it.
 
-Vibration monitoring, audio and motor-current sensing all live or die by this; The Edge AI phase (Phase 14) goes further, with sampling, filters and spectra.
+Vibration monitoring, audio and motor-current sensing all live or die by this. The Edge AI phase (Phase 14) goes further in [Sampling, filters and spectra](/learn/edge-ai/sampling-filters-and-spectra).
 
 ## PWM: analog-ish output
 

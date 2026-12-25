@@ -231,6 +231,8 @@ Follow [Integer-only inference in Rust](/learn/edge-ai/integer-inference-in-rust
 Cast every `i8` weight to `i32` before multiplying.
 :::
 
+(The tables are `const` here to keep each exercise self-contained and short. In firmware, generate larger tables as `static`, as [Exporting a model to firmware](/learn/edge-ai/exporting-to-firmware) explains.)
+
 Notice the last test: the Rust firmware makes **the same mistake** as the Python int8 reference on the one misclassified test window. That's what "bit-exact" buys you: any difference you see on the device is a real-world data problem, never an implementation bug.
 
 ## Step 2: from raw samples to a gesture, with a boot self-test
@@ -488,6 +490,83 @@ fn synthetic_shake() {
 `classify_window` is one line: `classify(&features(window))`. Arrays of the same size compare with `==`.
 :::
 
+## Step 3: test it on people it has never seen
+
+The test windows in Step 0 came from the same generator as the training windows, with no person in common because `gestures.csv` has no persons at all. A real product meets new people. `gestures_people.csv` holds windows from ten named people, two sessions each, including walking and typing, which `gestures.csv` never shows the model. Run the exported int8 model (the same constants, the same integer arithmetic as your Rust) on them, then estimate what retraining with people data would buy, always testing on people left out of training (a **group split by person**, as in [Data collection and field evaluation](/learn/edge-ai/data-collection-and-field-evaluation)):
+
+```python
+import math
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import GroupKFold
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+N, SHIFT = 40, 24
+ROUND = 1 << (SHIFT - 1)
+CLASSES = ["circle", "idle", "shake", "wave"]
+H_MULT = 77812
+MEAN = [227410, 93876, 43624, 9, 12]
+IN_MULT = [4354, 9378, 29306, 107070403, 100735708]
+W1 = [[-39, -69, 29, 19, 60], [103, 8, -30, 105, 45], [-46, 54, -71, -120, -36], [20, 9, -56, -33, -5],
+      [-114, -111, 98, -22, 63], [-127, 49, 39, 101, 36], [-90, -95, -63, -19, -37], [10, -44, 96, -86, 0]]
+B1 = [3834, 4523, 968, 973, 257, 180, 1071, 1225]
+W2 = [[-67, -91, 97, -26, -120, 27, -29, 19], [-22, -116, -64, -41, 70, 63, 91, -105],
+      [-46, 54, -46, 3, -30, -23, -43, -32], [35, -117, -44, -73, 51, -127, -47, 104]]
+B2 = [1712, -653, 430, -17]
+
+def features(counts):
+    out = []
+    for axis in range(3):
+        x = [int(v) for v in counts[:, axis]]
+        s, sq = sum(x), sum(v * v for v in x)
+        out.append(math.isqrt(N * sq - s * s))
+    for axis in range(2):
+        x = [int(v) for v in counts[:, axis]]
+        s = sum(x)
+        d = [N * v - s for v in x]
+        out.append(sum(1 for a, b in zip(d, d[1:]) if a * b < 0))
+    return out
+
+def classify(f):
+    """The exported int8 model, exactly as the Rust firmware runs it."""
+    x = [max(-127, min(127, ((f[j] - MEAN[j]) * IN_MULT[j] + ROUND) >> SHIFT)) for j in range(5)]
+    h = [max(0, min(127, (max(B1[k] + sum(W1[k][j] * x[j] for j in range(5)), 0) * H_MULT + ROUND) >> SHIFT))
+         for k in range(8)]
+    logits = [B2[c] + sum(W2[c][k] * h[k] for k in range(8)) for c in range(4)]
+    return CLASSES[logits.index(max(logits))]
+
+def table(df):
+    groups = list(df.groupby("window"))
+    X = np.array([features(np.round(w[["ax", "ay", "az"]].to_numpy() * 16384).astype(int)) for _, w in groups])
+    return X, pd.DataFrame([w.iloc[0] for _, w in groups])
+
+X_old, meta_old = table(pd.read_csv("data/gestures.csv"))
+X_new, meta_new = table(pd.read_csv("data/gestures_people.csv"))
+meta_new["firmware"] = [classify([int(v) for v in f]) for f in X_new]
+meta_new["right"] = meta_new.firmware == meta_new.gesture
+print("the shipped int8 model on ten new people:")
+print(meta_new.groupby("person").right.mean().round(2).to_dict())
+print(pd.crosstab(meta_new.activity, meta_new.firmware).to_string())
+
+# retrain with other people's data, and always test on people left out
+y_old = meta_old.gesture.to_numpy()
+scores = []
+for train, test in GroupKFold(5).split(X_new, meta_new.gesture, groups=meta_new.person):
+    model = make_pipeline(StandardScaler(), MLPClassifier(hidden_layer_sizes=(8,), max_iter=4000, random_state=1))
+    model.fit(np.vstack([X_old, X_new[train]]), np.concatenate([y_old, meta_new.gesture.to_numpy()[train]]))
+    scores.append((model.predict(X_new[test]) == meta_new.gesture.to_numpy()[test]).mean())
+print(f"shipped model on all ten people: {meta_new.right.mean():.3f}")
+print(f"retrained with eight people's data, tested on the two left out (5 folds): {np.mean(scores):.3f}")
+```
+
+Three findings to write in the project's README, because they decide what happens next:
+
+- On new people, the shipped model drops from 98% on the Step 0 test windows to about 80%, and two people (p05 and p09) fare much worse than the rest. The test set in Step 0 was honest about *that* generator, not about people.
+- **Every walking window is a wave.** That's the error users would notice first, and no amount of firmware testing would have found it, because the firmware is bit-exact with a reference that has the same blind spot.
+- Retraining with eight people's data (walking and typing as idle) and testing on the two left out lifts accuracy to about 93%. Because the split holds out whole people, that's an estimate for the next new user, not for someone the model has already seen. Re-export the constants and update the check vectors after retraining, and your Rust tests will tell you whether the firmware still matches.
+
 ## Running it on a Pico
 
 1. Create an Embassy project for your board (`embassy/examples/rp` is a good template), and add `model.rs` (the constants), `inference.rs` (features, `predict_logits`, and the `Smoother`) and the two tasks, both from [Deploying on a microcontroller](/learn/edge-ai/deploying-on-a-microcontroller).
@@ -500,4 +579,5 @@ fn synthetic_shake() {
 - Add a "tap" gesture using the z axis, and a feature for the peak magnitude.
 - Replace the hand-designed features with the raw 120 values and a small 1-D convolutional network (train it in PyTorch, Phase 7), quantize it the same way, and compare size, speed and accuracy.
 - Send recognised gestures over Bluetooth Low Energy from a Pico W to control music on your phone.
+- Build a second device: the **pump-bearing monitor** from [Anomaly detection and predictive maintenance](/learn/edge-ai/anomaly-detection-and-predictive-maintenance). Capture vibration with the ADC and DMA ([Interrupt-safe data and DMA](/learn/embedded-systems/interrupt-safe-data-and-dma)), compute the order and envelope features in integers, keep a per-machine baseline with Welford's algorithm, and raise a persistent alarm. Test it on the laptop against `vibration_snapshots.csv` first, exactly as you tested the gesture pipeline.
 :::

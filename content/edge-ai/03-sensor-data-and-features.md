@@ -7,7 +7,7 @@ kind: lesson
 
 ## Looking at the data
 
-Each row of `gestures.csv` is one accelerometer sample: x, y and z acceleration in **g** (1 g is Earth's gravity). A sensor lying still reads about (0, 0, 1): gravity pulls straight down the z axis. Plot one window of each gesture:
+Each row of `gestures.csv` is one accelerometer sample: x, y and z acceleration in **g** (1 g is Earth's gravity), 25 samples a second. (At that rate the sensor's own low-pass filter must keep everything above 12.5 Hz out, or vibration aliases into the gesture band: see [Sampling, filters and spectra](/learn/edge-ai/sampling-filters-and-spectra).) A sensor lying still reads about (0, 0, 1): gravity pulls straight down the z axis. Plot one window of each gesture:
 
 ```python
 import matplotlib.pyplot as plt
@@ -109,6 +109,30 @@ for gesture in ["idle", "wave", "shake", "circle"]:
 ```
 
 How big can these numbers get? A sample is at most 32,767 in magnitude, so $N \sum x^2$ is at most $40 \times 40 \times 32767^2 \approx 1.7 \times 10^{12}$: too big for 32 bits, fine for 64. In Rust you'll use `i64` for these sums. Checking the worst case like this is a habit worth keeping.
+
+### An edge case: a sample exactly on the mean
+
+The rule "a crossing is a neighbouring pair whose product is negative" has a blind spot. If a sample lands **exactly** on the mean, its $d$ is 0, and both products involving it are 0, not negative: a signal that goes from above the mean, through it, to below is counted as no crossing at all. A more careful rule skips zeros and compares each sample's sign with the last non-zero one:
+
+```python
+def crossings_simple(d):
+    return sum(1 for a, b in zip(d, d[1:]) if a * b < 0)
+
+def crossings_skip_zeros(d):
+    count, last = 0, 0
+    for v in d:
+        if v == 0:
+            continue                       # on the mean: no side, so no decision yet
+        if last != 0 and (v > 0) != (last > 0):
+            count += 1
+        last = v
+    return count
+
+for d in ([40, 0, -40, 0, 40], [40, -40, 40, -40], [40, 0, 40]):
+    print(f"{d}: simple {crossings_simple(d)}, skipping zeros {crossings_skip_zeros(d)}")
+```
+
+How often does it happen here? A sample is exactly on the mean only when $N x_i = \sum x$ exactly, which is rare with noisy 16-bit readings. In `gestures.csv` it happens in none of the 19,200 x and y samples, so both rules give identical features and this phase keeps the simple one. On a device it can matter: a sensor with coarse resolution, a signal clipped at full scale, or a still sensor reading the same value repeatedly all put samples on the mean. Whichever rule you choose, the decisive point is that the Python reference and the firmware implement the **same** one, written down in the feature specification, because a model only makes sense for features computed exactly as in training.
 
 ## Which features?
 
